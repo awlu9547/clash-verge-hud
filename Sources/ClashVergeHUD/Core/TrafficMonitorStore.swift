@@ -471,6 +471,11 @@ final class TrafficMonitorStore: ObservableObject {
         "node", "python3", "python", "curl", "java", "go"
     ]
 
+    private final class WeakStoreRef: @unchecked Sendable {
+        weak var value: TrafficMonitorStore?
+        init(_ value: TrafficMonitorStore) { self.value = value }
+    }
+
     private final class NoOpMihomoRuleAPI: MihomoRuleAPI, Sendable {
         func fetchRuleProviders() -> Result<[String: MihomoRuleProvider], MihomoClientError> { .success([:]) }
         func reloadRuleProvider(name: String) -> Result<Void, MihomoClientError> { .success(()) }
@@ -1350,7 +1355,8 @@ final class TrafficMonitorStore: ObservableObject {
         let currentKnownNodes = proxyNodes.map(\.name)
         let initialActiveNode = quota.activeNode
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let storeRef = WeakStoreRef(self)
+        DispatchQueue.global(qos: .userInitiated).async {
             var candidatePool = currentKnownNodes
             if candidatePool.isEmpty, case .success(let fetchedMap) = client.fetchProxiesResult() {
                 candidatePool = fetchedMap[groupName]?.all ?? []
@@ -1358,7 +1364,7 @@ final class TrafficMonitorStore: ObservableObject {
             let targets = ProxyNodeSorter.eligibleFastestCandidates(from: candidatePool, region: targetRegion)
             guard !targets.isEmpty else {
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self = storeRef.value else { return }
                     self.isAutoSelectingFastestNode = false
                     self.feedbackToast = ActionFeedbackToast(
                         message: L10n.t("No eligible proxy nodes found", "当前订阅里未找到可用的代理节点"),
@@ -1414,7 +1420,7 @@ final class TrafficMonitorStore: ObservableObject {
 
             guard let best else {
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self = storeRef.value else { return }
                     self.isAutoSelectingFastestNode = false
                     for (node, ms) in snapshotDelays {
                         self.nodeDelayCache[node] = ms
@@ -1431,7 +1437,7 @@ final class TrafficMonitorStore: ObservableObject {
 
             if best.key == initialActiveNode {
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self = storeRef.value else { return }
                     for (node, ms) in snapshotDelays {
                         self.nodeDelayCache[node] = ms
                     }
@@ -1450,7 +1456,7 @@ final class TrafficMonitorStore: ObservableObject {
             }
 
             Task { @MainActor in
-                guard let self else { return }
+                guard let self = storeRef.value else { return }
                 for (node, ms) in snapshotDelays {
                     self.nodeDelayCache[node] = ms
                 }
@@ -1461,7 +1467,7 @@ final class TrafficMonitorStore: ObservableObject {
             let verifyRes = client.fetchProxiesResult()
 
             Task { @MainActor in
-                guard let self else { return }
+                guard let self = storeRef.value else { return }
                 self.isAutoSelectingFastestNode = false
                 switch putRes {
                 case .failure(let err):
@@ -1650,7 +1656,8 @@ final class TrafficMonitorStore: ObservableObject {
         rebuildProxyNodesList()
 
         let client = mihomoClient
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let storeRef = WeakStoreRef(self)
+        DispatchQueue.global(qos: .userInitiated).async {
             let semaphore = DispatchSemaphore(value: 6)
             let group = DispatchGroup()
 
@@ -1668,7 +1675,7 @@ final class TrafficMonitorStore: ObservableObject {
                     }
 
                     Task { @MainActor in
-                        guard let self else { return }
+                        guard let self = storeRef.value else { return }
                         self.nodeDelayCache[node] = delayVal
                         self.testingNodeNames.remove(node)
                         self.rebuildProxyNodesList()
@@ -1677,9 +1684,9 @@ final class TrafficMonitorStore: ObservableObject {
                 }
             }
 
-            group.notify(queue: .main) { [weak self] in
+            group.notify(queue: .main) {
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self = storeRef.value else { return }
                     if isBatch {
                         self.isBatchTestingDelays = false
                     }
