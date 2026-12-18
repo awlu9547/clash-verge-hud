@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 212" width="1200" height="212" fill="none">
+  <rect width="1200" height="212" fill="#0D1117"/>
+  <rect x="4" y="4" width="1192" height="204" rx="16" fill="#0D1117" stroke="#262E3B" stroke-width="1.5"/>
+  <g transform="translate(32, 24)">
+    <rect x="0" y="0" width="266" height="132" rx="12" fill="#161C26" stroke="#1F5152" stroke-width="1.25"/>
+    <text x="16" y="27" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10.5" font-weight="700" letter-spacing="0.4" fill="#2DD4BF">01 · 实时观测</text>
+    <rect x="160" y="12" width="90" height="22" rx="6" fill="#10282A"/>
+    <text x="205" y="26.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10" font-weight="600" fill="#2DD4BF">Unix Socket</text>
+    <line x1="16" y1="44" x2="250" y2="44" stroke="#262E3B" stroke-width="1"/>
+    <text x="16" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700" fill="#F0F6FC">免密钥直连本地 Mihomo 内核</text>
+    <text x="16" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#9BA7B4">实时读取连接、策略组与完整规则表</text>
+  </g>
+  <line x1="302" y1="90" x2="318" y2="90" stroke="#6E7A88" stroke-width="1.5"/>
+  <path d="M314 86 L319 90 L314 94" stroke="#6E7A88" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(322, 24)">
+    <rect x="0" y="0" width="266" height="132" rx="12" fill="#161C26" stroke="#44306B" stroke-width="1.25"/>
+    <text x="16" y="27" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10.5" font-weight="700" letter-spacing="0.4" fill="#C084FC">02 · 链路试算</text>
+    <rect x="160" y="12" width="90" height="22" rx="6" fill="#1E1630"/>
+    <text x="205" y="26.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10" font-weight="600" fill="#C084FC">规则模拟</text>
+    <line x1="16" y1="44" x2="250" y2="44" stroke="#262E3B" stroke-width="1"/>
+    <text x="16" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700" fill="#F0F6FC">未访问域名提前推演走向</text>
+    <text x="16" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#9BA7B4">回环 → TUN → HUD 置顶 → 实时规则</text>
+  </g>
+  <line x1="592" y1="90" x2="608" y2="90" stroke="#6E7A88" stroke-width="1.5"/>
+  <path d="M604 86 L609 90 L604 94" stroke="#6E7A88" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(612, 24)">
+    <rect x="0" y="0" width="266" height="132" rx="12" fill="#161C26" stroke="#23436E" stroke-width="1.25"/>
+    <text x="16" y="27" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10.5" font-weight="700" letter-spacing="0.4" fill="#60A5FA">03 · 毫秒热改</text>
+    <rect x="160" y="12" width="90" height="22" rx="6" fill="#132238"/>
+    <text x="205" y="26.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10" font-weight="600" fill="#60A5FA">127.0.0.1</text>
+    <line x1="16" y1="44" x2="250" y2="44" stroke="#262E3B" stroke-width="1"/>
+    <text x="16" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700" fill="#F0F6FC">本机回环规则集实时下发</text>
+    <text x="16" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#9BA7B4">更新 YAML 并热重载内核，不断总网</text>
+  </g>
+  <line x1="882" y1="90" x2="898" y2="90" stroke="#6E7A88" stroke-width="1.5"/>
+  <path d="M894 86 L899 90 L894 94" stroke="#6E7A88" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g transform="translate(902, 24)">
+    <rect x="0" y="0" width="266" height="132" rx="12" fill="#161C26" stroke="#1F5152" stroke-width="1.25"/>
+    <text x="16" y="27" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono', monospace" font-size="10.5" font-weight="700" letter-spacing="0.4" fill="#2DD4BF">04 · 核验断连</text>
+    <rect x="160" y="12" width="90" height="22" rx="6" fill="#10282A"/>
+    <text x="205" y="26.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="10" font-weight="600" fill="#2DD4BF">原子事务</text>
+    <line x1="16" y1="44" x2="250" y2="44" stroke="#262E3B" stroke-width="1"/>
+    <text x="16" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700" fill="#F0F6FC">二次核对条数，绝不假成功</text>
+    <text x="16" y="102" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#9BA7B4">精准断旧连接即刻切路 · 30 步撤销</text>
+  </g>
+  <rect x="32" y="168" width="1136" height="28" rx="7" fill="#0F141C" stroke="#333E4F" stroke-width="1"/>
+  <circle cx="49" cy="182" r="3.5" fill="#FBBF24"/>
+  <text x="62" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="500" fill="#9BA7B4">安全设计  →  挂载脚本前自动备份并通过 JSC 语法试运行校验  ·  重载异常自动回滚  ·  随时一键还原原脚本  ·  零遥测全本地运行</text>
+</svg>

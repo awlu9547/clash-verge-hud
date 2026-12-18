@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a crash, routing mismatch, or visual layout bug in ClashVergeHUD
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Thanks for reporting a bug! Please sanitize any subscription URLs, proxy credentials, or private IP addresses before submitting.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear, concise description of the issue and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ClashVergeHUD
+        2. Hover/click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS Version & Architecture
+      placeholder: e.g. macOS 15.4 (Apple Silicon M3) / macOS 26.0
+    validations:
+      required: true
+  - type: input
+    id: clash_verge
+    attributes:
+      label: Clash Verge Rev Version & Mode
+      placeholder: e.g. Clash Verge Rev 2.2.x (Service Mode + TUN)
+    validations:
+      required: true
+  - type: dropdown
+    id: lane_mode
+    attributes:
+      label: Active Lane Mode
+      options:
+        - Default 2-Lane (Proxy / Direct)
+        - 3-Lane (Dedicated / Static Exit enabled)
+        - Demo Mode (--demo)
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Additional context or screenshots
+      description: Please remove any personal domains, IPs, or subscription links.

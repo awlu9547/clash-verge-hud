@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build, Test & Gates (macOS 15)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        run: |
+          swift --version
+          xcodebuild -version
+          python3 --version
+
+      - name: Build Swift package
+        run: swift build
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Run privacy gate
+        run: bash scripts/check-privacy.sh
+
+      - name: Validate SVGs, links, anchors & version
+        run: python3 scripts/validate.py
+
+      - name: Verify app bundle packaging
+        run: bash scripts/build-app.sh

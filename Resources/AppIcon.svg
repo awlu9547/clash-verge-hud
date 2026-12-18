@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Soft macOS squircle drop shadow -->
+    <filter id="tileShadow" x="-12%" y="-10%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="16" stdDeviation="22" flood-color="#1E1B4B" flood-opacity="0.16" />
+    </filter>
+
+    <!-- Subtle depth behind central white shield -->
+    <filter id="emblemShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#4C1D95" flood-opacity="0.22" />
+    </filter>
+
+    <!-- Crisp white squircle tile matching Clash Verge -->
+    <linearGradient id="tileBg" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#F4F5FB" />
+    </linearGradient>
+
+    <!-- Exact Clash Verge signature gradient: rose pink -> orchid violet -> indigo -->
+    <linearGradient id="vergeOrb" x1="30%" y1="4%" x2="70%" y2="96%">
+      <stop offset="0%" stop-color="#FF78B4" />
+      <stop offset="48%" stop-color="#C86AF5" />
+      <stop offset="100%" stop-color="#6B7BFF" />
+    </linearGradient>
+
+    <!-- Liquid Glass top specular reflection -->
+    <linearGradient id="glassSheen" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0" />
+    </linearGradient>
+
+    <clipPath id="orbClip">
+      <circle cx="512" cy="512" r="352" />
+    </clipPath>
+
+    <!-- Clean HUD Traffic Pulse Waveform carved cleanly through the Guardian Shield -->
+    <mask id="pulseShieldCutout">
+      <rect width="1024" height="1024" fill="white" />
+      <path
+        d="M 304 516
+           L 402 516
+           L 442 422
+           L 504 606
+           L 562 458
+           L 604 516
+           L 720 516"
+        fill="none"
+        stroke="black"
+        stroke-width="44"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </mask>
+  </defs>
+
+  <!-- Outer macOS Squircle -->
+  <g filter="url(#tileShadow)">
+    <rect x="100" y="100" width="824" height="824" rx="188" fill="url(#tileBg)" />
+    <rect x="101.5" y="101.5" width="821" height="821" rx="186.5" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-opacity="0.92" />
+    <rect x="100" y="100" width="824" height="824" rx="188" fill="none" stroke="#6366F1" stroke-width="1.5" stroke-opacity="0.12" />
+  </g>
+
+  <!-- Clash Verge Signature Gradient Medallion -->
+  <circle cx="512" cy="512" r="352" fill="url(#vergeOrb)" />
+
+  <!-- Subtle Liquid Glass Dome Highlight -->
+  <g clip-path="url(#orbClip)">
+    <ellipse cx="512" cy="264" rx="290" ry="152" fill="url(#glassSheen)" />
+    <circle cx="512" cy="512" r="348" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-opacity="0.22" />
+  </g>
+
+  <!-- Pure Apple Guardian Shield with Carved Real-Time Traffic Pulse -->
+  <g filter="url(#emblemShadow)">
+    <path
+      d="M 512 274
+         C 519 274, 526 276, 533 279
+         C 578 302, 628 320, 678 328
+         C 694 331, 706 344, 706 361
+         L 706 492
+         C 706 608, 636 694, 530 744
+         C 519 749, 505 749, 494 744
+         C 388 694, 318 608, 318 492
+         L 318 361
+         C 318 344, 330 331, 346 328
+         C 396 320, 446 302, 491 279
+         C 498 276, 505 274, 512 274 Z"
+      fill="#FFFFFF"
+      mask="url(#pulseShieldCutout)"
+    />
+  </g>
+</svg>

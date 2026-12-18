@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to package (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Universal macOS App
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Resolve release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Preflight tests & quality gates
+        run: |
+          swift test
+          bash scripts/check-privacy.sh
+          python3 scripts/validate.py
+
+      - name: Build Universal .app bundle (arm64 + x86_64)
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          VERSION="${RELEASE_VERSION}" bash scripts/build-app.sh --universal
+          test -f dist/ClashVergeHUD.app/Contents/Resources/AppIcon.icns
+          lipo -info dist/ClashVergeHUD.app/Contents/MacOS/ClashVergeHUD
+
+      - name: Create distributable ZIP and SHA256 checksums
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          ZIP_NAME="ClashVergeHUD-${TAG}-macos-universal.zip"
+          ditto -c -k --sequesterRsrc --keepParent dist/ClashVergeHUD.app "dist/${ZIP_NAME}"
+          (cd dist && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          ZIP_PATH="dist/ClashVergeHUD-${RELEASE_TAG}-macos-universal.zip"
+          python3 - <<'PY'
+          import os, pathlib
+          tag = os.environ["RELEASE_TAG"]
+          checksum = pathlib.Path("dist/SHA256SUMS.txt").read_text(encoding="utf-8").strip()
+          lines = [
+              f"## ClashVergeHUD {tag}",
+              "",
+              "Native macOS 15+ Liquid Glass HUD companion for Clash Verge Rev (Universal binary: Apple Silicon + Intel).",
+              "",
+              "### Quick Install",
+              f"1. Download `ClashVergeHUD-{tag}-macos-universal.zip` below and unzip.",
+              "2. Move `ClashVergeHUD.app` to `/Applications`.",
+              "3. Clear macOS quarantine once (ad-hoc signed binary) and launch:",
+              "   ```bash",
+              "   xattr -cr /Applications/ClashVergeHUD.app",
+              "   open /Applications/ClashVergeHUD.app",
+              "   ```",
+              "",
+              "### SHA-256",
+              "```",
+              checksum,
+              "```",
+              "",
+          ]
+          pathlib.Path("release-notes.md").write_text("\n".join(lines), encoding="utf-8")
+          PY
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$ZIP_PATH" dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" "$ZIP_PATH" dist/SHA256SUMS.txt \
+              --title "ClashVergeHUD ${RELEASE_TAG}" \
+              --notes-file release-notes.md
+          fi

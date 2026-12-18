@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a new capability or UX improvement for ClashVergeHUD
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the real-world Clash Verge Rev workflow or pain point.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should ClashVergeHUD look or behave? Keep macOS HUD minimalism in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds you currently use.
