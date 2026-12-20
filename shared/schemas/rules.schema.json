@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/awlu9547/clash-verge-hud/schemas/rules.schema.json",
+  "title": "ClashVergeHUD Rule Overrides",
+  "description": "Cross-platform rules.json schema shared by macOS and Windows clients.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": [
+      "id",
+      "matchType",
+      "value",
+      "displayLabel",
+      "lane",
+      "createdAt",
+      "updatedAt"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 3,
+        "pattern": "^(domain|domainSuffix|ipCIDR|processPathRegex|processName)\\|.+$"
+      },
+      "matchType": {
+        "type": "string",
+        "enum": [
+          "domain",
+          "domainSuffix",
+          "ipCIDR",
+          "processPathRegex",
+          "processName"
+        ]
+      },
+      "value": {
+        "type": "string",
+        "minLength": 1
+      },
+      "displayLabel": {
+        "type": "string",
+        "minLength": 1
+      },
+      "lane": {
+        "type": "string",
+        "enum": ["dedicated", "proxy", "direct"]
+      },
+      "createdAt": {
+        "type": "string",
+        "format": "date-time"
+      },
+      "updatedAt": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  }
+}

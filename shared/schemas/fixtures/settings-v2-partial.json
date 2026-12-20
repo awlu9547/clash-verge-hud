@@ -1,0 +1,6 @@
+{
+  "settingsSchemaVersion": 2,
+  "enableDedicatedLane": true,
+  "enableHighRiskGuard": true,
+  "autoPullbackHighRiskLeaks": true
+}

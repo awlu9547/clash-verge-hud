@@ -1,0 +1,99 @@
+{
+  "version": 1,
+  "description": "Public multi-label suffixes that must never be escalated to automatic DOMAIN-SUFFIX rules.",
+  "publicDomainSuffixes": [
+    "co.jp",
+    "ne.jp",
+    "or.jp",
+    "ac.jp",
+    "go.jp",
+    "com.cn",
+    "net.cn",
+    "org.cn",
+    "gov.cn",
+    "edu.cn",
+    "co.uk",
+    "org.uk",
+    "ac.uk",
+    "gov.uk",
+    "com.au",
+    "net.au",
+    "org.au",
+    "com.hk",
+    "com.tw",
+    "com.sg",
+    "co.kr",
+    "com.br",
+    "com.in",
+    "com.mx",
+    "com.nz",
+    "cloud.goog",
+    "appspot.com",
+    "cloudfront.net",
+    "amazonaws.com",
+    "azureedge.net",
+    "azurefd.net",
+    "github.io",
+    "pages.dev",
+    "workers.dev",
+    "vercel.app",
+    "netlify.app"
+  ],
+  "watchlist": [
+    "googleapis.com",
+    "google.com",
+    "aistudio.google.com",
+    "google.co.jp",
+    "co.jp",
+    "com.cn",
+    "com",
+    "chatgpt.app"
+  ],
+  "cases": [
+    {
+      "host": "foo.googleapis.com",
+      "expectedParent": "googleapis.com",
+      "reason": "Matches non-public parent domain in watchlist"
+    },
+    {
+      "host": "ws.aistudio.google.com",
+      "expectedParent": "aistudio.google.com",
+      "reason": "Picks the most specific matching parent domain"
+    },
+    {
+      "host": "mail.google.co.jp",
+      "expectedParent": "google.co.jp",
+      "reason": "Allows registrable domain under a multi-label public suffix"
+    },
+    {
+      "host": "random.co.jp",
+      "expectedParent": null,
+      "reason": "Blocks public suffix co.jp even if present in watchlist"
+    },
+    {
+      "host": "site.com.cn",
+      "expectedParent": null,
+      "reason": "Blocks public suffix com.cn even if present in watchlist"
+    },
+    {
+      "host": "example.com",
+      "expectedParent": null,
+      "reason": "Blocks single-label TLD com"
+    },
+    {
+      "host": "sub.chatgpt.app",
+      "expectedParent": null,
+      "reason": "Ignores macOS .app bundle keywords"
+    },
+    {
+      "host": "203.0.113.10",
+      "expectedParent": null,
+      "reason": "Never escalates raw IPv4 literals"
+    },
+    {
+      "host": "app.vercel.app",
+      "expectedParent": null,
+      "reason": "Blocks shared hosting suffix vercel.app"
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+[
+  {
+    "id": "domain|api.openai.com",
+    "matchType": "domain",
+    "value": "api.openai.com",
+    "displayLabel": "api.openai.com",
+    "lane": "dedicated",
+    "createdAt": "2026-01-15T08:00:00Z",
+    "updatedAt": "2026-01-15T08:00:00Z"
+  },
+  {
+    "id": "domainSuffix|example.com",
+    "matchType": "domainSuffix",
+    "value": "example.com",
+    "displayLabel": "*.example.com",
+    "lane": "proxy",
+    "createdAt": "2026-01-15T08:05:00Z",
+    "updatedAt": "2026-01-15T08:05:00Z"
+  },
+  {
+    "id": "ipCIDR|203.0.113.10/32",
+    "matchType": "ipCIDR",
+    "value": "203.0.113.10/32",
+    "displayLabel": "203.0.113.10/32",
+    "lane": "direct",
+    "createdAt": "2026-01-15T08:10:00Z",
+    "updatedAt": "2026-01-15T08:10:00Z"
+  },
+  {
+    "id": "processName|claude.exe",
+    "matchType": "processName",
+    "value": "claude.exe",
+    "displayLabel": "claude.exe",
+    "lane": "dedicated",
+    "createdAt": "2026-01-15T08:15:00Z",
+    "updatedAt": "2026-01-15T08:15:00Z"
+  },
+  {
+    "id": "processPathRegex|^C:\\\\Users\\\\alice\\\\AppData\\\\Local\\\\Programs\\\\ExampleApp\\\\ExampleApp\\.exe$",
+    "matchType": "processPathRegex",
+    "value": "^C:\\\\Users\\\\alice\\\\AppData\\\\Local\\\\Programs\\\\ExampleApp\\\\ExampleApp\\.exe$",
+    "displayLabel": "ExampleApp.exe",
+    "lane": "proxy",
+    "createdAt": "2026-01-15T08:20:00Z",
+    "updatedAt": "2026-01-15T08:20:00Z"
+  }
+]

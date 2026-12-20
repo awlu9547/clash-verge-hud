@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/awlu9547/clash-verge-hud/schemas/settings.schema.json",
+  "title": "ClashVergeHUD Settings (v2)",
+  "description": "Cross-platform settings.json v2 schema shared by macOS and Windows clients.",
+  "type": "object",
+  "required": ["settingsSchemaVersion"],
+  "additionalProperties": false,
+  "properties": {
+    "settingsSchemaVersion": {
+      "type": "integer",
+      "const": 2,
+      "default": 2
+    },
+    "appLanguage": {
+      "type": "string",
+      "enum": ["system", "en", "zh-Hans"],
+      "default": "system"
+    },
+    "enableDedicatedLane": {
+      "type": "boolean",
+      "default": false
+    },
+    "dedicatedProxyNames": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": []
+    },
+    "dedicatedLaneLabel": {
+      "type": "string",
+      "default": ""
+    },
+    "dedicatedBlockUDP": {
+      "type": "boolean",
+      "default": true
+    },
+    "mainSelectorGroupOverride": {
+      "type": "string",
+      "default": ""
+    },
+    "preferredRegionFilter": {
+      "type": "string",
+      "default": ""
+    },
+    "customSocketPath": {
+      "type": "string",
+      "default": ""
+    },
+    "enableHighRiskGuard": {
+      "type": "boolean",
+      "default": false
+    },
+    "autoPullbackHighRiskLeaks": {
+      "type": "boolean",
+      "default": true
+    },
+    "strictKillUnresolvedLeaks": {
+      "type": "boolean",
+      "default": true
+    },
+    "highRiskKeywords": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [
+        "openai.com",
+        "chatgpt.com",
+        "oaistatic.com",
+        "oaiusercontent.com",
+        "claude.ai",
+        "anthropic.com",
+        "gemini.google.com",
+        "chatgpt.app",
+        "claude.app"
+      ]
+    },
+    "enableExitIPDriftCheck": {
+      "type": "boolean",
+      "default": false
+    },
+    "expectedDedicatedExitIP": {
+      "type": "string",
+      "default": ""
+    },
+    "dedicatedExitProbeProxy": {
+      "type": "string",
+      "default": ""
+    },
+    "enableQuotaAlert": {
+      "type": "boolean",
+      "default": true
+    },
+    "lowQuotaPercentThreshold": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 15
+    },
+    "lowQuotaGBThreshold": {
+      "type": "number",
+      "minimum": 0,
+      "default": 30.0
+    },
+    "expiryWarningDays": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 7
+    },
+    "enableSpikeAlert": {
+      "type": "boolean",
+      "default": true
+    },
+    "spikeWindowSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 300
+    },
+    "spikeThresholdMB": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 500
+    },
+    "enableStaticIPExpiryAlert": {
+      "type": "boolean",
+      "default": false
+    },
+    "staticIPCycleStartISO": {
+      "type": "string",
+      "default": ""
+    },
+    "staticIPCycleDays": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 30
+    },
+    "staticIPWarningDays": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 3
+    },
+    "staticIPAutoRolloverIfAlive": {
+      "type": "boolean",
+      "default": true
+    },
+    "enableStaticIPHealthCheck": {
+      "type": "boolean",
+      "default": false
+    },
+    "hidePillInFullScreen": {
+      "type": "boolean",
+      "default": true
+    },
+    "quietEdgePeekingMode": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}

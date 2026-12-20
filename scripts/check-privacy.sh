@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generic privacy & hygiene gate for open-source releases:
-# Fails if tracked text files contain local macOS user paths, non-RFC5737/non-RFC1918 public IPv4s,
-# subscription tokens/secrets, or non-public bundle identifiers.
+# Fails if tracked text files contain local macOS/Windows user paths, non-RFC5737/non-RFC1918
+# public IPv4s, subscription tokens/secrets, or non-public bundle identifiers.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -18,18 +18,34 @@ for arg in "$@"; do
   esac
 done
 
-python3 - "$ROOT_DIR" "$CHECK_HISTORY_REF" <<'PY'
+if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  PYTHON_BIN="python3"
+elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+  PYTHON_BIN="python"
+else
+  echo "ERROR: Python 3 is required to run scripts/check-privacy.sh" >&2
+  exit 1
+fi
+
+"$PYTHON_BIN" - "$CHECK_HISTORY_REF" <<'PY'
 import ipaddress
 import os
 import re
 import subprocess
 import sys
 
-root_dir = sys.argv[1]
-history_ref = sys.argv[2]
+root_dir = os.getcwd()
+history_ref = sys.argv[1]
 
 BLOCKED_PATTERNS = [
     ("local-macos-user-path", re.compile(r"/Users/(?!<|your|alice|bob|user|runner|example)[A-Za-z0-9._-]+/")),
+    (
+        "local-windows-user-path",
+        re.compile(
+            r"[A-Za-z]:(?:\\+|/)Users(?:\\+|/)(?!<|(?:your|alice|bob|user|runner|example)(?:\\+|/))[A-Za-z0-9._-]+(?:\\+|/)",
+            re.I,
+        ),
+    ),
     ("private-local-bundle-id", re.compile(r"\blocal\.[a-z0-9_-]+\.clashverge", re.I)),
     ("subscription-token-url", re.compile(r"https?://(?!sub\.example\.com)[^\s\"']+?(?:token|secret|password|key)=[A-Za-z0-9_-]{8,}", re.I)),
     ("private-key-block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
@@ -73,8 +89,13 @@ def is_safe_ipv4(ip_str: str) -> bool:
     ]
     return any(ip in net for net in safe_nets)
 
-SKIP_DIRS = {".git", ".build", ".swiftpm", "dist"}
-SKIP_EXTS = {".png", ".jpg", ".jpeg", ".icns", ".zip", ".dmg", ".gif", ".webp"}
+SKIP_DIRS = {".git", ".build", ".swiftpm", "dist", "node_modules", "target"}
+SKIP_REL_PREFIXES = ("windows/src-tauri/target/", "src-tauri/target/")
+SKIP_EXTS = {
+    ".png", ".jpg", ".jpeg", ".icns", ".ico",
+    ".zip", ".dmg", ".exe", ".msi", ".dll", ".pdb",
+    ".gif", ".webp",
+}
 
 violations = []
 
@@ -82,8 +103,8 @@ for dirpath, dirnames, filenames in os.walk(root_dir):
     dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
     for fn in filenames:
         full = os.path.join(dirpath, fn)
-        rel = os.path.relpath(full, root_dir)
-        if rel == "scripts/check-privacy.sh":
+        rel = os.path.relpath(full, root_dir).replace("\\", "/")
+        if rel == "scripts/check-privacy.sh" or rel.startswith(SKIP_REL_PREFIXES):
             continue
         if os.path.splitext(fn)[1].lower() in SKIP_EXTS:
             continue

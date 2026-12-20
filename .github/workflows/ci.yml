@@ -39,3 +39,56 @@ jobs:
 
       - name: Verify app bundle packaging
         run: bash scripts/build-app.sh
+
+  verify-windows:
+    name: Build, Test & Gates (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Ensure Cargo.lock exists for caching
+        working-directory: windows
+        shell: bash
+        run: |
+          if [ ! -f Cargo.lock ]; then
+            cargo generate-lockfile
+          fi
+
+      - name: Cache Cargo workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            windows -> target
+
+      - name: Install Windows frontend dependencies
+        working-directory: windows
+        run: npm ci
+
+      - name: Typecheck & build Windows frontend
+        working-directory: windows
+        run: |
+          npm run typecheck
+          npm run build
+
+      - name: Run Windows frontend & schema tests
+        working-directory: windows
+        run: npm test
+
+      - name: Run Rust workspace unit tests
+        working-directory: windows
+        run: cargo test
+
+      - name: Run privacy gate
+        shell: bash
+        run: bash scripts/check-privacy.sh

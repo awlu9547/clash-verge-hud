@@ -4,3 +4,8 @@ dist/
 .DS_Store
 *.xcworkspace
 *.xcuserdata
+windows/node_modules/
+windows/dist/
+windows/target/
+windows/src-tauri/target/
+windows/src-tauri/gen/schemas/

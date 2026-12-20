@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "description": "Shared exit IP drift checker test fixtures (RFC 5737 & RFC 3849 sanitized addresses only).",
+  "proxyEndpointCases": [
+    {
+      "raw": "http://127.0.0.1:17897",
+      "expected": { "scheme": "http", "host": "127.0.0.1", "port": 17897 }
+    },
+    {
+      "raw": "socks5://127.0.0.1:17897",
+      "expected": { "scheme": "socks5", "host": "127.0.0.1", "port": 17897 }
+    },
+    {
+      "raw": "127.0.0.1:17897",
+      "expected": { "scheme": "http", "host": "127.0.0.1", "port": 17897 }
+    },
+    {
+      "raw": "ftp://127.0.0.1:21",
+      "expected": null
+    },
+    {
+      "raw": "http://127.0.0.1:99999",
+      "expected": null
+    },
+    {
+      "raw": "http://user:pass@127.0.0.1:7890",
+      "expected": null
+    }
+  ],
+  "normalizeIPCases": [
+    { "raw": " 203.0.113.10\n", "expected": "203.0.113.10" },
+    { "raw": "2001:0db8:0000::1", "expected": "2001:db8::1" },
+    { "raw": "<html>502 Bad Gateway</html>", "expected": null },
+    { "raw": "203.0.113.10/32", "expected": null },
+    { "raw": "", "expected": null }
+  ],
+  "verdictCases": [
+    {
+      "expectedRaw": "203.0.113.10",
+      "detectedRaw": "203.0.113.10\n",
+      "verdict": "matched",
+      "expectedIP": "203.0.113.10",
+      "actualIP": "203.0.113.10",
+      "isDrifted": false
+    },
+    {
+      "expectedRaw": "203.0.113.10",
+      "detectedRaw": "198.51.100.20",
+      "verdict": "drifted",
+      "expectedIP": "203.0.113.10",
+      "actualIP": "198.51.100.20",
+      "isDrifted": true
+    },
+    {
+      "expectedRaw": "203.0.113.10",
+      "detectedRaw": null,
+      "verdict": "probeFailed",
+      "expectedIP": null,
+      "actualIP": null,
+      "isDrifted": false
+    },
+    {
+      "expectedRaw": "203.0.113.10",
+      "detectedRaw": "bad-html",
+      "verdict": "probeFailed",
+      "expectedIP": null,
+      "actualIP": null,
+      "isDrifted": false
+    },
+    {
+      "expectedRaw": "",
+      "detectedRaw": "203.0.113.10",
+      "verdict": "unconfigured",
+      "expectedIP": null,
+      "actualIP": null,
+      "isDrifted": false
+    }
+  ]
+}
