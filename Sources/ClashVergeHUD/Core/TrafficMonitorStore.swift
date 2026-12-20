@@ -2344,10 +2344,11 @@ final class TrafficMonitorStore: ObservableObject {
         let gen = exitIPProbeGen
         let laneTitle = dedicatedLaneDisplayName
 
-        Task.detached(priority: .utility) { [weak self] in
+        let storeRef = WeakStoreRef(self)
+        Task.detached(priority: .utility) {
             let detected = await ExitIPDriftChecker.probeExitIP(proxy: proxyEndpoint, timeoutSeconds: 5.0)
             await MainActor.run {
-                guard let self else { return }
+                guard let self = storeRef.value else { return }
                 self.isProbingExitIP = false
                 guard self.exitIPProbeGen == gen,
                       self.settings.enableDedicatedLane,
