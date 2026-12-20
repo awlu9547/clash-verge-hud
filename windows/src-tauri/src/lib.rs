@@ -361,33 +361,39 @@ fn refresh_mount_status(app: AppHandle, service: State<'_, Arc<HudService>>) -> 
 }
 
 #[tauri::command]
-async fn refresh_quota_now(app: AppHandle, service: State<'_, Arc<HudService>>) -> HudSnapshot {
+async fn refresh_quota_now(
+    app: AppHandle,
+    service: State<'_, Arc<HudService>>,
+) -> Result<HudSnapshot, String> {
     let snap = service.refresh_quota_now().await;
     emit_snapshot(&app, &snap);
-    snap
+    Ok(snap)
 }
 
 #[tauri::command]
 async fn recheck_static_ip_health(
     app: AppHandle,
     service: State<'_, Arc<HudService>>,
-) -> HudSnapshot {
+) -> Result<HudSnapshot, String> {
     let (snap, note) = service.recheck_static_ip_health().await;
     if let Some((title, body, _)) = note {
         send_native_toast(&app, service.demo_options.enabled, &title, &body);
     }
     emit_snapshot(&app, &snap);
-    snap
+    Ok(snap)
 }
 
 #[tauri::command]
-async fn recheck_exit_ip(app: AppHandle, service: State<'_, Arc<HudService>>) -> HudSnapshot {
+async fn recheck_exit_ip(
+    app: AppHandle,
+    service: State<'_, Arc<HudService>>,
+) -> Result<HudSnapshot, String> {
     let (snap, note) = service.recheck_exit_ip().await;
     if let Some((title, body, _)) = note {
         send_native_toast(&app, service.demo_options.enabled, &title, &body);
     }
     emit_snapshot(&app, &snap);
-    snap
+    Ok(snap)
 }
 
 #[tauri::command]

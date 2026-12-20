@@ -824,8 +824,9 @@ impl HudService {
                 s.main_selector_group_name = next.main_selector_group_override.trim().to_string();
             }
             s.alert_engine.update_settings(next.clone());
+            let quota_snapshot = s.quota.clone();
             let (q_status, _) = s.alert_engine.evaluate_quota_only(
-                &s.quota,
+                &quota_snapshot,
                 Utc::now().timestamp(),
                 Local::now().date_naive(),
             );
@@ -1091,13 +1092,11 @@ impl HudService {
                 .and_then(|g| g.all.clone())
                 .unwrap_or_default();
             let ded = effective_dedicated_proxy_names(&s);
-            ProxyNodeSorter::eligible_fastest_candidates(
-                &raw_names,
-                region,
-                &ded,
-                &s.proxies,
-                16,
-            )
+            let non_ded: Vec<String> = raw_names
+                .into_iter()
+                .filter(|n| !ded.contains(n))
+                .collect();
+            ProxyNodeSorter::eligible_fastest_candidates(&non_ded, region)
         };
 
         let mut handles = Vec::new();
@@ -1201,7 +1200,7 @@ impl HudService {
             let active_node = s.quota.active_node.clone();
             if let Some(ref mut d) = s.demo_state {
                 let prev = d.overrides.clone();
-                let (next, _) = RuleOverrideManager::upsert(candidate.clone(), &prev);
+                let (next, _, _) = RuleOverrideManager::upsert(candidate.clone(), &prev);
                 d.undo_stack.push((
                     prev,
                     format!("Routed {} → {lane_label}", candidate.display_label),
@@ -1570,8 +1569,9 @@ impl HudService {
                 }
                 s.quota.last_sync_timestamp = Some(Utc::now().timestamp());
                 s.quota.sync_source_label = "Verified".to_string();
+                let quota_snapshot = s.quota.clone();
                 let (q_status, _) = s.alert_engine.evaluate_quota_only(
-                    &s.quota,
+                    &quota_snapshot,
                     Utc::now().timestamp(),
                     Local::now().date_naive(),
                 );
@@ -1920,17 +1920,23 @@ impl HudService {
                 if is_rejected {
                     rejected_count += 1;
                 }
+                let chains = conn.chains.as_deref().unwrap_or(&[]);
+                let inbound_name = conn.metadata.inbound_name.as_deref().unwrap_or("");
                 let lane = if s.settings.enable_dedicated_lane {
                     ConnectionClassifier::classify_lane(
-                        conn,
+                        chains,
+                        inbound_name,
                         &ded_names,
                         &s.dedicated_listener_names,
+                        true,
                     )
                 } else {
                     match ConnectionClassifier::classify_lane(
-                        conn,
+                        chains,
+                        inbound_name,
                         &HashSet::new(),
                         &HashSet::new(),
+                        false,
                     ) {
                         RouteLane::Direct => RouteLane::Direct,
                         _ => RouteLane::Proxy,
@@ -2219,7 +2225,6 @@ fn build_live_proxy_nodes(s: &LiveRuntimeState) -> Vec<ProxyNodeItem> {
         .get(&s.main_selector_group_name)
         .and_then(|g| g.all.clone())
         .unwrap_or_default();
-    let ded = effective_dedicated_proxy_names(s);
     let preferred_region = ProxyRegion::ALL
         .iter()
         .copied()
@@ -2227,9 +2232,6 @@ fn build_live_proxy_nodes(s: &LiveRuntimeState) -> Vec<ProxyNodeItem> {
     let sorted = ProxyNodeSorter::sort_candidate_names(
         &raw_names,
         &s.quota.active_node,
-        &s.node_delays,
-        &ded,
-        &s.proxies,
         preferred_region,
     );
     sorted
