@@ -3,10 +3,12 @@
 - Validates XML well-formedness & hygiene of all SVG assets
 - Verifies required bilingual/dual-theme visual assets exist
 - Checks all relative file links, image/srcset paths, and #heading anchors in Markdown docs
-- Verifies version consistency between scripts/build-app.sh and CHANGELOG.md
+- Verifies version consistency across scripts/build-app.sh, windows/package.json,
+  windows/src-tauri/tauri.conf.json, windows/src-tauri/Cargo.toml, and CHANGELOG.md
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -33,6 +35,14 @@ REQUIRED_ASSETS = [
     "assets/screenshots/simulator-en-light.png",
     "assets/screenshots/simulator-zh-dark.png",
     "assets/screenshots/simulator-zh-light.png",
+    "assets/screenshots/win-showcase-en-dark.png",
+    "assets/screenshots/win-showcase-en-light.png",
+    "assets/screenshots/win-showcase-zh-dark.png",
+    "assets/screenshots/win-showcase-zh-light.png",
+    "assets/screenshots/win-simulator-en-dark.png",
+    "assets/screenshots/win-simulator-en-light.png",
+    "assets/screenshots/win-simulator-zh-dark.png",
+    "assets/screenshots/win-simulator-zh-light.png",
 ]
 
 REQUIRED_DOCS = [
@@ -178,6 +188,39 @@ def validate_version(errors: list[str]) -> str | None:
         errors.append("[Version] Could not find default VERSION in scripts/build-app.sh")
         return None
     version = m.group(1)
+
+    pkg_path = ROOT / "windows/package.json"
+    if not pkg_path.is_file():
+        errors.append("[Version] Missing windows/package.json")
+    else:
+        pkg_ver = json.loads(pkg_path.read_text(encoding="utf-8")).get("version")
+        if pkg_ver != version:
+            errors.append(
+                f"[Version] windows/package.json version ({pkg_ver}) != scripts/build-app.sh ({version})"
+            )
+
+    tauri_path = ROOT / "windows/src-tauri/tauri.conf.json"
+    if not tauri_path.is_file():
+        errors.append("[Version] Missing windows/src-tauri/tauri.conf.json")
+    else:
+        tauri_ver = json.loads(tauri_path.read_text(encoding="utf-8")).get("version")
+        if tauri_ver != version:
+            errors.append(
+                f"[Version] windows/src-tauri/tauri.conf.json version ({tauri_ver}) != scripts/build-app.sh ({version})"
+            )
+
+    cargo_path = ROOT / "windows/src-tauri/Cargo.toml"
+    if not cargo_path.is_file():
+        errors.append("[Version] Missing windows/src-tauri/Cargo.toml")
+    else:
+        cargo_text = cargo_path.read_text(encoding="utf-8")
+        cm = re.search(r'^version\s*=\s*"([^"]+)"', cargo_text, re.MULTILINE)
+        cargo_ver = cm.group(1) if cm else None
+        if cargo_ver != version:
+            errors.append(
+                f"[Version] windows/src-tauri/Cargo.toml version ({cargo_ver}) != scripts/build-app.sh ({version})"
+            )
+
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     if f"## [{version}]" not in changelog:
         errors.append(f"[Version] CHANGELOG.md missing release heading '## [{version}]'")
