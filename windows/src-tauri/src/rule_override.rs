@@ -5,6 +5,7 @@ use crate::mihomo_client::{MihomoClientError, MihomoRuleApi};
 use boa_engine::{Context, Source};
 use chrono::{Local, SecondsFormat, Utc};
 use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
@@ -20,7 +21,8 @@ pub const MAX_UNDO_DEPTH: usize = 30;
 
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum RerouteScope {
     /// Route by exact domain or IP CIDR.
     Domain,
@@ -31,7 +33,8 @@ pub enum RerouteScope {
     AppPath,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum RuleMountStatus {
     NotMounted,
     MountedPendingReload,

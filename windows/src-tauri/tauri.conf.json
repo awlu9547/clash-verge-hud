@@ -14,9 +14,14 @@
       {
         "label": "main",
         "title": "ClashVergeHUD",
-        "width": 416,
-        "height": 632,
+        "width": 84,
+        "height": 30,
         "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
         "visible": true
       }
     ],
