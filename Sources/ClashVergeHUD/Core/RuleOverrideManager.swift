@@ -59,6 +59,29 @@ struct RuleOverride: Codable, Identifiable, Equatable, Sendable {
     static func canonicalID(matchType: OverrideMatchType, normalizedValue: String) -> String {
         "\(matchType.rawValue)|\(normalizedValue)"
     }
+
+    func matches(host: String, rawProcess: String, processPath: String) -> Bool {
+        switch matchType {
+        case .domain:
+            return host.caseInsensitiveCompare(value) == .orderedSame
+        case .domainSuffix:
+            let h = host.lowercased()
+            let v = value.lowercased()
+            return h == v || h.hasSuffix("." + v)
+        case .ipCIDR:
+            let ip = value.split(separator: "/", maxSplits: 1).first.map(String.init) ?? value
+            return host.caseInsensitiveCompare(ip) == .orderedSame
+                || ClashConfigReader.isIPv4(host, containedInAnyCIDR: [value])
+        case .processPathRegex:
+            if let regex = try? NSRegularExpression(pattern: value, options: [.caseInsensitive]) {
+                let ns = processPath as NSString
+                return regex.firstMatch(in: processPath, range: NSRange(location: 0, length: ns.length)) != nil
+            }
+            return false
+        case .processName:
+            return rawProcess.caseInsensitiveCompare(value) == .orderedSame
+        }
+    }
 }
 
 enum RuleMountStatus: Equatable, Sendable {
@@ -296,6 +319,27 @@ final class RuleOverrideManager: @unchecked Sendable {
         }
     }
 
+    static func buildDomainSuffixOverride(
+        parentDomain: String,
+        targetLane: RouteLane,
+        now: Date = Date()
+    ) -> Result<RuleOverride, RerouteError> {
+        let clean = parentDomain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !clean.isEmpty, clean.contains("."), !isIPAddress(clean) else {
+            return .failure(.missingTargetIdentity(L10n.t("Invalid domain suffix for rerouting.", "无效的域名后缀，无法生成分流规则。")))
+        }
+        let id = RuleOverride.canonicalID(matchType: .domainSuffix, normalizedValue: clean)
+        return .success(RuleOverride(
+            id: id,
+            matchType: .domainSuffix,
+            value: clean,
+            displayLabel: "*.\(clean)",
+            lane: targetLane,
+            createdAt: now,
+            updatedAt: now
+        ))
+    }
+
     /// Deduplicates by canonical ID so the same target can never appear in two lanes simultaneously.
     static func upsert(
         _ candidate: RuleOverride,
@@ -322,7 +366,42 @@ final class RuleOverrideManager: @unchecked Sendable {
         } else {
             next.insert(candidate, at: 0)
         }
+
+        // When adding a DOMAIN-SUFFIX rule, prune redundant exact DOMAIN rules on the same lane
+        // already covered by this suffix so rules.json stays clean.
+        if candidate.matchType == .domainSuffix {
+            let suffix = candidate.value.lowercased()
+            next.removeAll { existing in
+                existing.id != candidate.id
+                    && existing.lane == candidate.lane
+                    && existing.matchType == .domain
+                    && (existing.value.lowercased() == suffix || existing.value.lowercased().hasSuffix("." + suffix))
+            }
+        }
         return (next, affected, previousLane)
+    }
+
+    /// Atomically applies multiple overrides into `list`, deduplicating by ID and pruning
+    /// exact-domain rules superseded by any inserted `DOMAIN-SUFFIX` rule on the same lane.
+    static func upsertBatch(
+        _ candidates: [RuleOverride],
+        into list: [RuleOverride]
+    ) -> (updated: [RuleOverride], affectedLanes: Set<RouteLane>) {
+        var deduped: [RuleOverride] = []
+        var seenIDs = Set<String>()
+        for candidate in candidates {
+            if seenIDs.insert(candidate.id).inserted {
+                deduped.append(candidate)
+            }
+        }
+        var next = list
+        var affected = Set<RouteLane>()
+        for candidate in deduped {
+            let res = upsert(candidate, into: next)
+            next = res.updated
+            affected.formUnion(res.affectedLanes)
+        }
+        return (next, affected)
     }
 
     static func remove(
@@ -780,20 +859,55 @@ final class RuleOverrideManager: @unchecked Sendable {
         laneLabel: String? = nil,
         blockDedicatedUDP: Bool = true
     ) -> Result<RerouteCommitSummary, RerouteError> {
+        applyReroutes(
+            overrides: [candidate],
+            matchingConnectionIDs: matchingConnectionIDs,
+            laneLabel: laneLabel,
+            blockDedicatedUDP: blockDedicatedUDP
+        )
+    }
+
+    func applyReroutes(
+        overrides candidates: [RuleOverride],
+        matchingConnectionIDs: [String],
+        laneLabel: String? = nil,
+        blockDedicatedUDP: Bool = true,
+        customDescription: String? = nil
+    ) -> Result<RerouteCommitSummary, RerouteError> {
+        var uniqueCandidates: [RuleOverride] = []
+        var seenIDs = Set<String>()
+        for candidate in candidates where seenIDs.insert(candidate.id).inserted {
+            uniqueCandidates.append(candidate)
+        }
+        guard let first = uniqueCandidates.first else {
+            return .failure(.missingTargetIdentity(L10n.t("No rules provided to apply.", "未提供需要写入的规则。")))
+        }
+
         let current = self.overrides
-        let (next, affectedLanes, _) = Self.upsert(candidate, into: current)
-        let udpHint = (candidate.lane == .dedicated && blockDedicatedUDP) ? L10n.t(" (UDP blocked)", "（同步禁 UDP）") : ""
-        let targetName = laneLabel ?? candidate.lane.title
-        let desc = L10n.t("Routed \(candidate.displayLabel) → \(targetName)\(udpHint)", "将「\(candidate.displayLabel)」切至\(targetName)\(udpHint)")
+        let (next, affectedLanes) = Self.upsertBatch(uniqueCandidates, into: current)
+        let udpHint = (first.lane == .dedicated && blockDedicatedUDP) ? L10n.t(" (UDP blocked)", "（同步禁 UDP）") : ""
+        let targetName = laneLabel ?? first.lane.title
+        let desc: String
+        if let customDescription, !customDescription.isEmpty {
+            desc = customDescription
+        } else if uniqueCandidates.count == 1 {
+            desc = L10n.t("Routed \(first.displayLabel) → \(targetName)\(udpHint)", "将「\(first.displayLabel)」切至\(targetName)\(udpHint)")
+        } else {
+            desc = L10n.t(
+                "Routed \(uniqueCandidates.count) targets (\(first.displayLabel)…) → \(targetName)\(udpHint)",
+                "批量将 \(uniqueCandidates.count) 项（\(first.displayLabel) 等）切至\(targetName)\(udpHint)"
+            )
+        }
 
         return commitMutation(
             previousRules: current,
             nextRules: next,
             affectedLanes: affectedLanes,
-            targetOverrides: [candidate],
+            targetOverrides: uniqueCandidates,
             undoDescription: desc,
             recordUndo: true,
-            matchingConnectionIDs: matchingConnectionIDs
+            matchingConnectionIDs: matchingConnectionIDs,
+            skipAlreadyRoutedByTargetRule: true
         )
     }
 
@@ -860,7 +974,8 @@ final class RuleOverrideManager: @unchecked Sendable {
         targetOverrides: [RuleOverride],
         undoDescription: String,
         recordUndo: Bool,
-        matchingConnectionIDs: [String]
+        matchingConnectionIDs: [String],
+        skipAlreadyRoutedByTargetRule: Bool = false
     ) -> Result<RerouteCommitSummary, RerouteError> {
         let startTime = DispatchTime.now()
 
@@ -932,9 +1047,35 @@ final class RuleOverrideManager: @unchecked Sendable {
         }
         lock.unlock()
 
-        // Step 5: Surgically close old active connections so long-lived HTTP/2 sessions immediately switch
+        // Step 5: Surgically close old active connections AND re-query live connections after
+        // provider reload to eliminate the race window for sockets opened mid-reload.
+        var idsToClose = Set(matchingConnectionIDs)
+        if let liveConnections = mihomoAPI.fetchActiveConnections() {
+            for conn in liveConnections where !ConnectionClassifier.isInnerRelay(conn) {
+                let meta = conn.metadata
+                let host = [meta.host, meta.sniffHost, meta.destinationIP]
+                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first(where: { !$0.isEmpty }) ?? ""
+                let rawProcess = meta.process ?? ""
+                let processPath = meta.processPath ?? ""
+
+                for rule in targetOverrides {
+                    guard rule.matches(host: host, rawProcess: rawProcess, processPath: processPath) else {
+                        continue
+                    }
+                    if skipAlreadyRoutedByTargetRule,
+                       conn.rule == "RuleSet",
+                       conn.rulePayload == activeProviderName(for: rule.lane) {
+                        continue
+                    }
+                    idsToClose.insert(conn.id)
+                    break
+                }
+            }
+        }
+
         var closedCount = 0
-        for connID in Set(matchingConnectionIDs) {
+        for connID in idsToClose {
             if case .success = mihomoAPI.closeConnection(id: connID) {
                 closedCount += 1
             }

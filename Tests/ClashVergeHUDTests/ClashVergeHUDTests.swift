@@ -9,6 +9,7 @@ final class MockMihomoRuleAPI: MihomoRuleAPI, @unchecked Sendable {
     var fetchProvidersOverride: Result<[String: MihomoRuleProvider], MihomoClientError>? = nil
     var reloadedProviders: [String] = []
     var closedConnectionIDs: [String] = []
+    var liveConnectionsAfterReload: [MihomoConnection]? = nil
     var loopbackServer: LoopbackRuleServer?
 
     func reloadRuleProvider(name: String) -> Result<Void, MihomoClientError> {
@@ -53,6 +54,12 @@ final class MockMihomoRuleAPI: MihomoRuleAPI, @unchecked Sendable {
         closedConnectionIDs.append(id)
         lock.unlock()
         return .success(())
+    }
+
+    func fetchActiveConnections() -> [MihomoConnection]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return liveConnectionsAfterReload
     }
 }
 
@@ -1169,5 +1176,277 @@ final class ClashVergeHUDTests: XCTestCase {
         let dummy = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))
         let container = WindowCoordinator.makeGlassContainer(hosting: dummy, width: 100, height: 40, radius: 12)
         XCTAssertEqual(container.frame.size, NSSize(width: 100, height: 40))
+    }
+
+    // MARK: - 17. Stage 2 Hardening: Post-Reload Race Sweep, Atomic Batch Commit, Retry/Verify & DOMAIN-SUFFIX Upgrade
+
+    func testPostReloadRaceSweepAndAtomicBatchReroute() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("cvh-stage2-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let server = LoopbackRuleServer(port: 0)
+        let mockAPI = MockMihomoRuleAPI()
+        mockAPI.loopbackServer = server
+        let manager = RuleOverrideManager(appSupportDir: tempDir, loopbackServer: server, mihomoAPI: mockAPI)
+
+        func makeLiveConn(id: String, host: String, rule: String, payload: String) -> MihomoConnection {
+            MihomoConnection(
+                id: id,
+                metadata: MihomoMetadata(
+                    network: "tcp",
+                    type: "HTTPS",
+                    destinationIP: "203.0.113.10",
+                    destinationPort: "443",
+                    inboundPort: "7897",
+                    inboundName: "mixed-in",
+                    host: host,
+                    process: "Chrome",
+                    processPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                    sniffHost: host
+                ),
+                upload: 100,
+                download: 200,
+                chains: ["Proxy"],
+                rule: rule,
+                rulePayload: payload
+            )
+        }
+
+        // Simulate a leaking connection opened mid-reload ("race-conn") + a healthy post-reload connection ("already-routed")
+        mockAPI.liveConnectionsAfterReload = [
+            makeLiveConn(id: "race-conn", host: "a.googleapis.com", rule: "Match", payload: ""),
+            makeLiveConn(id: "already-routed", host: "a.googleapis.com", rule: "RuleSet", payload: "cvh-dedicated"),
+            makeLiveConn(id: "unrelated-conn", host: "example.org", rule: "Match", payload: "")
+        ]
+
+        let c1 = try RuleOverrideManager.buildRuleOverride(
+            scope: .domain,
+            host: "a.googleapis.com",
+            rawProcess: "Chrome",
+            processPath: "",
+            appDisplayName: "Chrome",
+            targetLane: .dedicated
+        ).get()
+        let c2 = try RuleOverrideManager.buildRuleOverride(
+            scope: .domain,
+            host: "b.youtube.com",
+            rawProcess: "Chrome",
+            processPath: "",
+            appDisplayName: "Chrome",
+            targetLane: .dedicated
+        ).get()
+
+        // Batch commit with duplicate c1: should reload cvh-dedicated only ONCE and kill pre-reload + race-conn only
+        let summary = try manager.applyReroutes(
+            overrides: [c1, c2, c1],
+            matchingConnectionIDs: ["pre-conn-1"],
+            laneLabel: "Dedicated"
+        ).get()
+
+        XCTAssertEqual(mockAPI.reloadedProviders, ["cvh-dedicated"])
+        XCTAssertEqual(manager.overrides.count, 2)
+        XCTAssertEqual(Set(mockAPI.closedConnectionIDs), Set(["pre-conn-1", "race-conn"]))
+        XCTAssertEqual(summary.closedConnections, 2)
+        XCTAssertFalse(mockAPI.closedConnectionIDs.contains("already-routed"))
+        XCTAssertFalse(mockAPI.closedConnectionIDs.contains("unrelated-conn"))
+    }
+
+    func testAutoPullbackRetryTrackerBackoffVerificationAndPersistentFailure() {
+        let t0 = Date(timeIntervalSince1970: 1_760_000_000)
+        var tracker = AutoPullbackRetryTracker()
+
+        // Target A: heals cleanly on first attempt
+        XCTAssertEqual(tracker.eligibility(for: "domain|a.google.com", now: t0), .allowed)
+        tracker.recordAttemptStarted(targetID: "domain|a.google.com", displayLabel: "a.google.com", now: t0)
+        tracker.markPendingVerification(targetID: "domain|a.google.com")
+        XCTAssertEqual(tracker.eligibility(for: "domain|a.google.com", now: t0.addingTimeInterval(1)), .pendingVerification)
+
+        let healedOutcome = tracker.verifyPending(activeLeakingTargetIDs: [], now: t0.addingTimeInterval(2))
+        XCTAssertEqual(healedOutcome.verifiedHealedIDs, ["domain|a.google.com"])
+        XCTAssertFalse(tracker.hasPersistentFailures)
+        XCTAssertEqual(tracker.eligibility(for: "domain|a.google.com", now: t0.addingTimeInterval(2)), .allowed)
+
+        // Target B: keeps leaking across 3 retries (15s -> 60s -> 300s) -> persistent red failure
+        let idB = "domain|stubborn.openai.com"
+        tracker.recordAttemptStarted(targetID: idB, displayLabel: "stubborn.openai.com", now: t0)
+        tracker.markPendingVerification(targetID: idB)
+        let v1 = tracker.verifyPending(activeLeakingTargetIDs: [idB], now: t0.addingTimeInterval(1))
+        XCTAssertEqual(v1.stillLeakingWillRetryIDs, [idB])
+        XCTAssertFalse(tracker.hasPersistentFailures)
+        if case .inBackoff(let rem1) = tracker.eligibility(for: idB, now: t0.addingTimeInterval(5)) {
+            XCTAssertEqual(rem1, 10, accuracy: 0.1)
+        } else {
+            XCTFail("Expected 15s backoff after attempt 1")
+        }
+        XCTAssertEqual(tracker.eligibility(for: idB, now: t0.addingTimeInterval(15)), .allowed)
+
+        // Attempt 2 -> 60s backoff
+        let t2 = t0.addingTimeInterval(15)
+        tracker.recordAttemptStarted(targetID: idB, displayLabel: "stubborn.openai.com", now: t2)
+        tracker.markPendingVerification(targetID: idB)
+        let v2 = tracker.verifyPending(activeLeakingTargetIDs: [idB], now: t2.addingTimeInterval(2))
+        XCTAssertEqual(v2.stillLeakingWillRetryIDs, [idB])
+        if case .inBackoff(let rem2) = tracker.eligibility(for: idB, now: t2.addingTimeInterval(20)) {
+            XCTAssertEqual(rem2, 40, accuracy: 0.1)
+        } else {
+            XCTFail("Expected 60s backoff after attempt 2")
+        }
+        XCTAssertEqual(tracker.eligibility(for: idB, now: t2.addingTimeInterval(60)), .allowed)
+
+        // Attempt 3 -> exhausted + persistent failure
+        let t3 = t2.addingTimeInterval(60)
+        tracker.recordAttemptStarted(targetID: idB, displayLabel: "stubborn.openai.com", now: t3)
+        tracker.markPendingVerification(targetID: idB)
+        let v3 = tracker.verifyPending(activeLeakingTargetIDs: [idB], now: t3.addingTimeInterval(2))
+        XCTAssertEqual(v3.persistentlyFailedIDs, [idB])
+        XCTAssertTrue(tracker.hasPersistentFailures)
+        XCTAssertEqual(tracker.primaryPersistentFailureLabel, "stubborn.openai.com")
+        XCTAssertEqual(tracker.eligibility(for: idB, now: t3.addingTimeInterval(500)), .exhausted)
+    }
+
+    func testDomainSuffixAutoUpgradeAndPublicSuffixProtection() throws {
+        let keywords = [
+            "googleapis.com",
+            "google.com",
+            "aistudio.google.com",
+            "google.co.jp",
+            "co.jp",
+            "com.cn",
+            "com",
+            "chatgpt.app"
+        ]
+
+        // Whitelist + public suffix safety checks
+        XCTAssertEqual(AlertGuardEngine.safeHighRiskParentDomain(for: "foo.googleapis.com", keywords: keywords), "googleapis.com")
+        XCTAssertEqual(AlertGuardEngine.safeHighRiskParentDomain(for: "ws.aistudio.google.com", keywords: keywords), "aistudio.google.com")
+        XCTAssertEqual(AlertGuardEngine.safeHighRiskParentDomain(for: "mail.google.co.jp", keywords: keywords), "google.co.jp")
+        XCTAssertNil(AlertGuardEngine.safeHighRiskParentDomain(for: "random.co.jp", keywords: keywords))
+        XCTAssertNil(AlertGuardEngine.safeHighRiskParentDomain(for: "site.com.cn", keywords: keywords))
+        XCTAssertNil(AlertGuardEngine.safeHighRiskParentDomain(for: "example.com", keywords: keywords))
+        XCTAssertNil(AlertGuardEngine.safeHighRiskParentDomain(for: "sub.chatgpt.app", keywords: keywords))
+        XCTAssertNil(AlertGuardEngine.safeHighRiskParentDomain(for: "203.0.113.10", keywords: keywords))
+
+        // Single subdomain stays exact DOMAIN
+        var observed: [String: Set<String>] = [:]
+        let s1 = ProxyConnectionSample(
+            id: "c1", baseAppName: "Chrome", host: "a.googleapis.com",
+            processPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            rawProcess: "Google Chrome", lane: .proxy, isRejected: false, exitNode: "JP-01", totalBytes: 100
+        )
+        let res1 = TrafficMonitorStore.resolveAutoPullbackBatch(
+            samples: [s1],
+            keywords: keywords,
+            tunExcludedRawCIDRs: [],
+            currentOverrides: [],
+            observedSubdomainsByParent: &observed
+        )
+        XCTAssertEqual(res1.candidateByConnectionID["c1"]?.matchType, .domain)
+        XCTAssertEqual(res1.candidateByConnectionID["c1"]?.mihomoRuleLine, "DOMAIN,a.googleapis.com")
+
+        // Second distinct subdomain triggers automatic DOMAIN-SUFFIX upgrade and prunes superseded exact DOMAIN rule
+        let existingExact = try XCTUnwrap(res1.candidateByConnectionID["c1"])
+        let s2 = ProxyConnectionSample(
+            id: "c2", baseAppName: "Chrome", host: "b.googleapis.com",
+            processPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            rawProcess: "Google Chrome", lane: .proxy, isRejected: false, exitNode: "JP-01", totalBytes: 100
+        )
+        let res2 = TrafficMonitorStore.resolveAutoPullbackBatch(
+            samples: [s2],
+            keywords: keywords,
+            tunExcludedRawCIDRs: [],
+            currentOverrides: [existingExact],
+            observedSubdomainsByParent: &observed
+        )
+        let upgraded = try XCTUnwrap(res2.candidateByConnectionID["c2"])
+        XCTAssertEqual(upgraded.matchType, .domainSuffix)
+        XCTAssertEqual(upgraded.mihomoRuleLine, "DOMAIN-SUFFIX,googleapis.com")
+
+        let (merged, affected) = RuleOverrideManager.upsertBatch([upgraded], into: [existingExact])
+        XCTAssertEqual(affected, [.dedicated])
+        XCTAssertEqual(merged.count, 1)
+        XCTAssertEqual(merged.first?.matchType, .domainSuffix)
+        XCTAssertEqual(merged.first?.value, "googleapis.com")
+    }
+
+    // MARK: - 18. Stage 3 Hardening: Guard Degraded Red, Fail-Closed Kill, Exit IP Drift & Settings Compatibility
+
+    func testGuardDegradedStrictKillExitIPDriftAndSettingsCompatibility() throws {
+        // 1) Guard degraded detection
+        XCTAssertFalse(TrafficMonitorStore.computeGuardDegraded(
+            enableDedicatedLane: true, enableHighRiskGuard: true, isConnected: false, mountStatus: .notMounted, hasCompletedInitialCheck: false
+        ))
+        XCTAssertTrue(TrafficMonitorStore.computeGuardDegraded(
+            enableDedicatedLane: true, enableHighRiskGuard: true, isConnected: false, mountStatus: .ready, hasCompletedInitialCheck: true
+        ))
+        XCTAssertTrue(TrafficMonitorStore.computeGuardDegraded(
+            enableDedicatedLane: true, enableHighRiskGuard: true, isConnected: true, mountStatus: .mountedPendingReload, hasCompletedInitialCheck: true
+        ))
+        XCTAssertFalse(TrafficMonitorStore.computeGuardDegraded(
+            enableDedicatedLane: true, enableHighRiskGuard: true, isConnected: true, mountStatus: .ready, hasCompletedInitialCheck: true
+        ))
+        XCTAssertFalse(TrafficMonitorStore.computeGuardDegraded(
+            enableDedicatedLane: true, enableHighRiskGuard: false, isConnected: false, mountStatus: .notMounted, hasCompletedInitialCheck: true
+        ))
+
+        // 2) Pill alert priority: leak > ipDrift > guardDegraded > staticDown > quotaAmber > none
+        XCTAssertEqual(HandleAlertMode.resolve(hasActiveLeak: true, isExitIPDrifted: true, isGuardDegraded: true, isStaticIPUnhealthy: true, hasAmberWarning: true), .leakRed)
+        XCTAssertEqual(HandleAlertMode.resolve(hasActiveLeak: false, hasPersistentAutoHealFailure: true, isExitIPDrifted: true), .leakRed)
+        XCTAssertEqual(HandleAlertMode.resolve(hasActiveLeak: false, isExitIPDrifted: true, isGuardDegraded: true), .ipDriftRed)
+        XCTAssertEqual(HandleAlertMode.resolve(hasActiveLeak: false, isExitIPDrifted: false, isGuardDegraded: true, isStaticIPUnhealthy: true), .guardDegradedRed)
+        XCTAssertEqual(HandleAlertMode.resolve(hasActiveLeak: false, isStaticIPUnhealthy: true, hasAmberWarning: true), .staticDownRed)
+        XCTAssertEqual(HandleAlertMode.resolve(hasActiveLeak: false, hasAmberWarning: true), .quotaAmber)
+        XCTAssertTrue(HandleAlertMode.ipDriftRed.isCritical)
+        XCTAssertTrue(HandleAlertMode.guardDegradedRed.isCritical)
+
+        // 3) Fail-closed strict kill selection
+        let killed = AlertGuardEngine.selectStrictKillConnectionIDs(
+            leakingConnectionIDs: ["c1", "c2", "c3"],
+            scheduledAutoPullbackConnectionIDs: ["c2"],
+            guardActive: true,
+            strictKillEnabled: true
+        )
+        XCTAssertEqual(killed, ["c1", "c3"])
+        XCTAssertTrue(AlertGuardEngine.selectStrictKillConnectionIDs(
+            leakingConnectionIDs: ["c1"],
+            scheduledAutoPullbackConnectionIDs: [],
+            guardActive: true,
+            strictKillEnabled: false
+        ).isEmpty)
+
+        // 4) Exit IP drift checker parsing, IPv4/IPv6 validation, and drift verdict
+        XCTAssertEqual(
+            ExitIPDriftChecker.parseProxyEndpoint("http://127.0.0.1:17897"),
+            ParsedProxyEndpoint(scheme: .http, host: "127.0.0.1", port: 17897)
+        )
+        XCTAssertEqual(
+            ExitIPDriftChecker.parseProxyEndpoint("socks5://127.0.0.1:17897"),
+            ParsedProxyEndpoint(scheme: .socks5, host: "127.0.0.1", port: 17897)
+        )
+        XCTAssertEqual(
+            ExitIPDriftChecker.parseProxyEndpoint("127.0.0.1:17897"),
+            ParsedProxyEndpoint(scheme: .http, host: "127.0.0.1", port: 17897)
+        )
+        XCTAssertNil(ExitIPDriftChecker.parseProxyEndpoint("ftp://127.0.0.1:21"))
+        XCTAssertNil(ExitIPDriftChecker.parseProxyEndpoint("http://127.0.0.1:99999"))
+        XCTAssertNil(ExitIPDriftChecker.parseProxyEndpoint("http://user:pass@127.0.0.1:7890"))
+
+        XCTAssertEqual(ExitIPDriftChecker.normalizeValidIP(" 203.0.113.10\n"), "203.0.113.10")
+        XCTAssertEqual(ExitIPDriftChecker.normalizeValidIP("2001:0db8:0000::1"), "2001:db8::1")
+        XCTAssertNil(ExitIPDriftChecker.normalizeValidIP("<html>502 Bad Gateway</html>"))
+        XCTAssertNil(ExitIPDriftChecker.normalizeValidIP("203.0.113.10/32"))
+
+        XCTAssertEqual(ExitIPDriftChecker.evaluate(expectedRaw: "203.0.113.10", detectedRaw: "203.0.113.10\n"), .matched(ip: "203.0.113.10"))
+        XCTAssertEqual(ExitIPDriftChecker.evaluate(expectedRaw: "203.0.113.10", detectedRaw: "198.51.100.20"), .drifted(expected: "203.0.113.10", actual: "198.51.100.20"))
+        XCTAssertEqual(ExitIPDriftChecker.evaluate(expectedRaw: "203.0.113.10", detectedRaw: nil), .probeFailed)
+        XCTAssertFalse(ExitIPDriftChecker.evaluate(expectedRaw: "203.0.113.10", detectedRaw: "bad-html").isDrifted)
+        XCTAssertEqual(ExitIPDriftChecker.evaluate(expectedRaw: "", detectedRaw: "203.0.113.10"), .unconfigured)
+
+        // 5) Backward-compatible settings.json deserialization (older v2 JSON missing new hardening fields)
+        let oldV2JSON = Data(#"{"settingsSchemaVersion":2,"enableDedicatedLane":true,"enableHighRiskGuard":true,"autoPullbackHighRiskLeaks":true}"#.utf8)
+        let decoded = try JSONDecoder().decode(HUDSettings.self, from: oldV2JSON)
+        XCTAssertTrue(decoded.strictKillUnresolvedLeaks)
+        XCTAssertFalse(decoded.enableExitIPDriftCheck)
+        XCTAssertEqual(decoded.expectedDedicatedExitIP, "")
+        XCTAssertEqual(decoded.dedicatedExitProbeProxy, "")
     }
 }

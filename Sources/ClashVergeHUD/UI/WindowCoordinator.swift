@@ -1036,11 +1036,17 @@ final class WindowCoordinator: NSObject, NSApplicationDelegate, UNUserNotificati
             store.$quotaGuardStatus,
             store.$spikingAppBytes
         )
-        Publishers.CombineLatest3(primary, store.$isStaticIPUnhealthy, store.$settings)
+        let secondary = Publishers.CombineLatest4(
+            store.$isStaticIPUnhealthy,
+            store.$isExitIPDrifted,
+            store.$isGuardDegraded,
+            store.$persistentAutoHealFailureLabel
+        )
+        Publishers.CombineLatest3(primary, secondary, store.$settings)
             .receive(on: RunLoop.main)
-            .sink { [weak self] tuple, staticUnhealthy, _ in
+            .sink { [weak self] tuple, _, _ in
                 guard let self else { return }
-                let (leak, quota, quotaStatus, spikes) = tuple
+                let (_, quota, _, _) = tuple
                 self.handleState.isChinese = L10n.isChinese
                 let gb = quota.remainingGB
                 if quota.totalBytes > 0 {
@@ -1048,15 +1054,7 @@ final class WindowCoordinator: NSObject, NSApplicationDelegate, UNUserNotificati
                 } else {
                     self.handleState.quotaShortText = "HUD"
                 }
-                if leak != nil {
-                    self.handleState.alertMode = .leakRed
-                } else if staticUnhealthy {
-                    self.handleState.alertMode = .staticDownRed
-                } else if quotaStatus.hasWarning || !spikes.isEmpty {
-                    self.handleState.alertMode = .quotaAmber
-                } else {
-                    self.handleState.alertMode = .none
-                }
+                self.handleState.alertMode = self.store.currentHandleAlertMode
                 self.refreshCollapsedPillPresentation(animated: true)
             }
             .store(in: &cancellables)

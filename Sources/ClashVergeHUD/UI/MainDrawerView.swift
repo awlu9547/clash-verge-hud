@@ -23,6 +23,8 @@ struct MainDrawerView: View {
     @State private var newGuardKeyword: String = ""
     @State private var staticIPStartDraft: String = ""
     @State private var dedicatedLabelDraft: String = ""
+    @State private var expectedExitIPDraft: String = ""
+    @State private var exitProbeProxyDraft: String = ""
     @State private var customSocketDraft: String = ""
 
     init(
@@ -86,6 +88,15 @@ struct MainDrawerView: View {
 
             if let leak = store.activeLeakItem {
                 leakAlertBanner(leak)
+                Divider().opacity(0.25)
+            } else if let failedLabel = store.persistentAutoHealFailureLabel {
+                persistentAutoHealFailureBanner(failedLabel)
+                Divider().opacity(0.25)
+            } else if store.settings.enableDedicatedLane && store.settings.enableExitIPDriftCheck && store.isExitIPDrifted {
+                exitIPDriftBanner
+                Divider().opacity(0.25)
+            } else if store.isGuardDegraded {
+                guardDegradedBanner
                 Divider().opacity(0.25)
             } else if store.settings.enableDedicatedLane && store.isStaticIPUnhealthy {
                 staticIPUnhealthyBanner
@@ -237,8 +248,8 @@ struct MainDrawerView: View {
     }
 
     private var statusDotColor: Color {
+        if store.currentHandleAlertMode.isCritical { return alertRed }
         if !store.isConnected { return .secondary }
-        if store.activeLeakItem != nil || (store.settings.enableDedicatedLane && store.isStaticIPUnhealthy) { return alertRed }
         if isQuotaWarning { return alertOrange }
         return directColor
     }
@@ -305,6 +316,125 @@ struct MainDrawerView: View {
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 9)
+        .background(alertRed.opacity(0.12))
+    }
+
+    private func persistentAutoHealFailureBanner(_ label: String) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: "exclamationmark.shield.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(alertRed)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(L10n.t("AI Auto-Heal Exhausted", "高危 AI 连续自动拉回失败"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(L10n.t("\(label) still leaked after 3 retries — inspect rules", "\(label) 重试 3 次仍走偏，请检查分流规则"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button(L10n.t("Rules", "查规则")) {
+                selectedTab = 1
+            }
+            .font(.system(size: 10.5, weight: .semibold))
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 4.5)
+            .background(alertRed)
+            .foregroundStyle(.white)
+            .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 8.5)
+        .background(alertRed.opacity(0.12))
+    }
+
+    private var exitIPDriftBanner: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(alertRed)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(L10n.t("\(store.dedicatedLaneDisplayName) Exit IP Drifted", "\(store.dedicatedLaneDisplayName)出口 IP 发生漂移"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(L10n.t(
+                    "Got \(store.detectedDedicatedExitIP ?? "?") (expected \(store.settings.expectedDedicatedExitIP))",
+                    "实测 \(store.detectedDedicatedExitIP ?? "?")（期望 \(store.settings.expectedDedicatedExitIP)）"
+                ))
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button(store.isProbingExitIP ? "…" : L10n.t("Recheck", "立即重测")) {
+                store.recheckExitIPNow()
+            }
+            .disabled(store.isProbingExitIP)
+            .font(.system(size: 10.5, weight: .semibold))
+            .padding(.horizontal, 8.5)
+            .padding(.vertical, 4.5)
+            .background(alertRed)
+            .foregroundStyle(.white)
+            .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 8.5)
+        .background(alertRed.opacity(0.12))
+    }
+
+    private var guardDegradedBanner: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "shield.slash.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(alertRed)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(L10n.t("AI Guard Degraded", "高危守卫已降级"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(store.guardDegradedSummaryText ?? L10n.t("Guard inactive", "守卫未处于就绪状态"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            if !store.isConnected {
+                Button(L10n.t("Launch", "启动 Clash")) {
+                    store.launchClashVergeApp()
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .padding(.horizontal, 8.5)
+                .padding(.vertical, 4.5)
+                .background(alertRed)
+                .foregroundStyle(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                .buttonStyle(.plain)
+            } else {
+                Button(L10n.t("Check", "检测")) {
+                    store.refreshMountStatusAsync()
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .padding(.horizontal, 8.5)
+                .padding(.vertical, 4.5)
+                .background(alertRed)
+                .foregroundStyle(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 8.5)
         .background(alertRed.opacity(0.12))
     }
 
@@ -2104,6 +2234,23 @@ struct MainDrawerView: View {
                                 .toggleStyle(.switch)
                                 .labelsHidden()
                             }
+
+                            HStack {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(L10n.t("Fail-Closed Strict Disconnect", "拉不回时强硬断连止血"))
+                                        .font(.system(size: 11, weight: .medium))
+                                    Text(L10n.t("Continuously drops unresolved leaking sockets instead of allowing shared proxy", "未挂载、冷却中或拉回失败时持续掐断走偏连接，宁断连不泄漏"))
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { store.settings.strictKillUnresolvedLeaks },
+                                    set: { val in store.updateSettings { $0.strictKillUnresolvedLeaks = val } }
+                                ))
+                                .toggleStyle(.switch)
+                                .labelsHidden()
+                            }
                         }
 
                         Divider().opacity(0.25)
@@ -2130,6 +2277,97 @@ struct MainDrawerView: View {
                             ))
                             .toggleStyle(.switch)
                             .labelsHidden()
+                        }
+
+                        Divider().opacity(0.25)
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(L10n.t("Exit IP Drift Detection", "真实出口 IP 漂移检测"))
+                                    .font(.system(size: 11, weight: .medium))
+                                Text(exitIPDriftSummaryText)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(store.isExitIPDrifted ? alertRed : .secondary)
+                            }
+                            Spacer()
+                            Button(store.isProbingExitIP ? "…" : L10n.t("Verify", "立即核验")) {
+                                store.recheckExitIPNow()
+                            }
+                            .disabled(store.isProbingExitIP || store.settings.expectedDedicatedExitIP.isEmpty)
+                            .font(.system(size: 10))
+                            .buttonStyle(FooterGhostButton(tint: .secondary, surface: controlSurface, border: hairlineBorder))
+
+                            Toggle("", isOn: Binding(
+                                get: { store.settings.enableExitIPDriftCheck },
+                                set: { val in store.updateSettings { $0.enableExitIPDriftCheck = val } }
+                            ))
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                        }
+
+                        if store.settings.enableExitIPDriftCheck {
+                            HStack(spacing: 6) {
+                                Text(L10n.t("Expected IP", "期望出口 IP"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                TextField("203.0.113.10", text: $expectedExitIPDraft)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .frame(width: 124)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3.5)
+                                    .background(fieldSurface)
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(hairlineBorder, lineWidth: 0.5))
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .onAppear { expectedExitIPDraft = store.settings.expectedDedicatedExitIP }
+                                    .onChange(of: store.settings.expectedDedicatedExitIP) { _, next in expectedExitIPDraft = next }
+                                    .onSubmit {
+                                        if store.updateExpectedDedicatedExitIP(expectedExitIPDraft) {
+                                            NSApp.keyWindow?.makeFirstResponder(nil)
+                                        }
+                                    }
+                                Button(L10n.t("Save", "保存")) {
+                                    if store.updateExpectedDedicatedExitIP(expectedExitIPDraft) {
+                                        NSApp.keyWindow?.makeFirstResponder(nil)
+                                    }
+                                }
+                                .font(.system(size: 10, weight: .semibold))
+                                .buttonStyle(FooterGhostButton(tint: Color.accentColor, surface: controlSurface, border: hairlineBorder))
+                            }
+
+                            HStack(spacing: 6) {
+                                Text(L10n.t("Probe Proxy", "检测代理"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                TextField(
+                                    store.autoDetectedExitProbeProxy ?? "http://127.0.0.1:17897",
+                                    text: $exitProbeProxyDraft
+                                )
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .frame(width: 152)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3.5)
+                                    .background(fieldSurface)
+                                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(hairlineBorder, lineWidth: 0.5))
+                                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .onAppear { exitProbeProxyDraft = store.settings.dedicatedExitProbeProxy }
+                                    .onChange(of: store.settings.dedicatedExitProbeProxy) { _, next in exitProbeProxyDraft = next }
+                                    .onSubmit {
+                                        if store.updateDedicatedExitProbeProxy(exitProbeProxyDraft) {
+                                            NSApp.keyWindow?.makeFirstResponder(nil)
+                                        }
+                                    }
+                                Button(L10n.t("Save", "保存")) {
+                                    if store.updateDedicatedExitProbeProxy(exitProbeProxyDraft) {
+                                        NSApp.keyWindow?.makeFirstResponder(nil)
+                                    }
+                                }
+                                .font(.system(size: 10, weight: .semibold))
+                                .buttonStyle(FooterGhostButton(tint: Color.accentColor, surface: controlSurface, border: hairlineBorder))
+                            }
                         }
 
                         Divider().opacity(0.25)
@@ -2416,6 +2654,25 @@ struct MainDrawerView: View {
             return L10n.t("Every 3m · Last latency \(ms) ms", "每 3 分钟静默体检 · 最近连通 \(ms) ms")
         }
         return L10n.t("Checks every 3m; alerts after 2 consecutive timeouts", "每 3 分钟低频轻测，连续 2 次超时才提醒")
+    }
+
+    private var exitIPDriftSummaryText: String {
+        if !store.settings.enableExitIPDriftCheck {
+            return L10n.t("Verifies real public exit IP through dedicated proxy", "定时通过专属代理核对真实出口 IP 是否漂移")
+        }
+        if store.isExitIPDrifted {
+            return L10n.t(
+                "DRIFTED: got \(store.detectedDedicatedExitIP ?? "?") (expected \(store.settings.expectedDedicatedExitIP))",
+                "出口漂移：实测 \(store.detectedDedicatedExitIP ?? "?")（期望 \(store.settings.expectedDedicatedExitIP)）"
+            )
+        }
+        if let err = store.exitIPProbeError {
+            return err
+        }
+        if let detected = store.detectedDedicatedExitIP {
+            return L10n.t("Every 10m · Verified \(detected)", "每 10 分钟核对 · 当前出口 \(detected) 一致")
+        }
+        return L10n.t("Checks every 10m via dedicated proxy", "每 10 分钟通过专属代理核对一次真实出口 IP")
     }
 
     private func disconnectedState(_ err: String) -> some View {

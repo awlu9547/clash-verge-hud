@@ -149,6 +149,13 @@ protocol MihomoRuleAPI: Sendable {
     func fetchRuleProviders() -> Result<[String: MihomoRuleProvider], MihomoClientError>
     func reloadRuleProvider(name: String) -> Result<Void, MihomoClientError>
     func closeConnection(id: String) -> Result<Void, MihomoClientError>
+    func fetchActiveConnections() -> [MihomoConnection]?
+}
+
+extension MihomoRuleAPI {
+    func fetchActiveConnections() -> [MihomoConnection]? {
+        nil
+    }
 }
 
 protocol MihomoProxyAPI: Sendable {
@@ -208,6 +215,10 @@ final class MihomoClient: MihomoRuleAPI, MihomoProxyAPI, @unchecked Sendable {
             return nil
         }
         return try? JSONDecoder().decode(MihomoConnectionsResponse.self, from: data)
+    }
+
+    func fetchActiveConnections() -> [MihomoConnection]? {
+        fetchConnections()?.connections
     }
 
     func fetchProxies() -> MihomoProxiesResponse? {

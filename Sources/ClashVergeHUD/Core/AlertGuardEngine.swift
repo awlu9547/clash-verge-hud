@@ -44,7 +44,12 @@ struct HUDSettings: Codable, Equatable, Sendable {
 
     var enableHighRiskGuard: Bool = false
     var autoPullbackHighRiskLeaks: Bool = true
+    var strictKillUnresolvedLeaks: Bool = true
     var highRiskKeywords: [String] = HUDSettings.defaultHighRiskKeywords
+
+    var enableExitIPDriftCheck: Bool = false
+    var expectedDedicatedExitIP: String = ""
+    var dedicatedExitProbeProxy: String = ""
 
     var enableQuotaAlert: Bool = true
     var lowQuotaPercentThreshold: Int = 15
@@ -89,7 +94,11 @@ struct HUDSettings: Codable, Equatable, Sendable {
 
         enableHighRiskGuard = try c.decodeIfPresent(Bool.self, forKey: .enableHighRiskGuard) ?? (isLegacyPreV2 ? true : d.enableHighRiskGuard)
         autoPullbackHighRiskLeaks = try c.decodeIfPresent(Bool.self, forKey: .autoPullbackHighRiskLeaks) ?? d.autoPullbackHighRiskLeaks
+        strictKillUnresolvedLeaks = try c.decodeIfPresent(Bool.self, forKey: .strictKillUnresolvedLeaks) ?? d.strictKillUnresolvedLeaks
         highRiskKeywords = try c.decodeIfPresent([String].self, forKey: .highRiskKeywords) ?? d.highRiskKeywords
+        enableExitIPDriftCheck = try c.decodeIfPresent(Bool.self, forKey: .enableExitIPDriftCheck) ?? d.enableExitIPDriftCheck
+        expectedDedicatedExitIP = try c.decodeIfPresent(String.self, forKey: .expectedDedicatedExitIP) ?? d.expectedDedicatedExitIP
+        dedicatedExitProbeProxy = try c.decodeIfPresent(String.self, forKey: .dedicatedExitProbeProxy) ?? d.dedicatedExitProbeProxy
         enableQuotaAlert = try c.decodeIfPresent(Bool.self, forKey: .enableQuotaAlert) ?? d.enableQuotaAlert
         lowQuotaPercentThreshold = try c.decodeIfPresent(Int.self, forKey: .lowQuotaPercentThreshold) ?? d.lowQuotaPercentThreshold
         lowQuotaGBThreshold = try c.decodeIfPresent(Double.self, forKey: .lowQuotaGBThreshold) ?? d.lowQuotaGBThreshold
@@ -324,6 +333,137 @@ enum ProxyNodeSorter {
     }
 }
 
+// MARK: - Auto-Pullback Short-Backoff Retry & Verification State Machine
+
+enum AutoPullbackEligibility: Equatable, Sendable {
+    case allowed
+    case pendingVerification
+    case inBackoff(remainingSeconds: TimeInterval)
+    case exhausted
+}
+
+struct AutoPullbackVerificationOutcome: Equatable, Sendable {
+    var verifiedHealedIDs: [String] = []
+    var stillLeakingWillRetryIDs: [String] = []
+    var persistentlyFailedIDs: [String] = []
+}
+
+struct AutoPullbackRetryTracker: Sendable {
+    static let defaultBackoffIntervals: [TimeInterval] = [15, 60, 300]
+    static let defaultMaxAttempts: Int = 3
+
+    struct Entry: Equatable, Sendable {
+        var displayLabel: String
+        var attempts: Int
+        var lastAttemptAt: Date
+        var nextRetryAt: Date
+        var pendingVerification: Bool
+        var isPersistentlyFailed: Bool
+    }
+
+    private(set) var entries: [String: Entry] = [:]
+    var backoffIntervals: [TimeInterval] = AutoPullbackRetryTracker.defaultBackoffIntervals
+    var maxAttempts: Int = AutoPullbackRetryTracker.defaultMaxAttempts
+
+    var hasPersistentFailures: Bool {
+        entries.values.contains(where: \.isPersistentlyFailed)
+    }
+
+    var primaryPersistentFailureLabel: String? {
+        entries
+            .values
+            .filter(\.isPersistentlyFailed)
+            .sorted { $0.lastAttemptAt > $1.lastAttemptAt }
+            .first?
+            .displayLabel
+    }
+
+    func eligibility(for targetID: String, now: Date) -> AutoPullbackEligibility {
+        guard let entry = entries[targetID] else { return .allowed }
+        if entry.pendingVerification {
+            return .pendingVerification
+        }
+        if entry.isPersistentlyFailed || entry.attempts >= maxAttempts {
+            return .exhausted
+        }
+        let remaining = entry.nextRetryAt.timeIntervalSince(now)
+        if remaining > 0 {
+            return .inBackoff(remainingSeconds: remaining)
+        }
+        return .allowed
+    }
+
+    mutating func recordAttemptStarted(targetID: String, displayLabel: String, now: Date) {
+        let nextAttempts = (entries[targetID]?.attempts ?? 0) + 1
+        let idx = min(max(0, nextAttempts - 1), max(0, backoffIntervals.count - 1))
+        let backoff = backoffIntervals.isEmpty ? 15 : backoffIntervals[idx]
+        entries[targetID] = Entry(
+            displayLabel: displayLabel,
+            attempts: nextAttempts,
+            lastAttemptAt: now,
+            nextRetryAt: now.addingTimeInterval(backoff),
+            pendingVerification: false,
+            isPersistentlyFailed: false
+        )
+    }
+
+    mutating func markPendingVerification(targetID: String) {
+        guard var entry = entries[targetID] else { return }
+        entry.pendingVerification = true
+        entries[targetID] = entry
+    }
+
+    mutating func markCommitFailed(targetID: String) -> Bool {
+        guard var entry = entries[targetID] else { return false }
+        entry.pendingVerification = false
+        if entry.attempts >= maxAttempts {
+            entry.isPersistentlyFailed = true
+        }
+        entries[targetID] = entry
+        return entry.isPersistentlyFailed
+    }
+
+    /// Verifies targets that finished an auto-pullback commit against the live leaking set
+    /// observed on the subsequent `/connections` poll.
+    mutating func verifyPending(activeLeakingTargetIDs: Set<String>, now: Date) -> AutoPullbackVerificationOutcome {
+        var outcome = AutoPullbackVerificationOutcome()
+        let pendingIDs = entries.compactMap { $0.value.pendingVerification ? $0.key : nil }.sorted()
+        for id in pendingIDs {
+            guard var entry = entries[id] else { continue }
+            entry.pendingVerification = false
+            if activeLeakingTargetIDs.contains(id) {
+                if entry.attempts >= maxAttempts {
+                    entry.isPersistentlyFailed = true
+                    entries[id] = entry
+                    outcome.persistentlyFailedIDs.append(id)
+                } else {
+                    entries[id] = entry
+                    outcome.stillLeakingWillRetryIDs.append(id)
+                }
+            } else {
+                entries.removeValue(forKey: id)
+                outcome.verifiedHealedIDs.append(id)
+            }
+        }
+
+        // Prune stale non-persistent entries older than 30 minutes
+        if entries.count > 48 {
+            entries = entries.filter { _, e in
+                e.isPersistentlyFailed || e.pendingVerification || now.timeIntervalSince(e.lastAttemptAt) < 1800
+            }
+        }
+        return outcome
+    }
+
+    mutating func clear(targetID: String) {
+        entries.removeValue(forKey: targetID)
+    }
+
+    mutating func clearAll() {
+        entries.removeAll()
+    }
+}
+
 // MARK: - Dedicated Proxy 2-Strike Health Tracker (Zero False Alarm on Single Jitter)
 
 struct StaticIPHealthCheckOutcome: Equatable, Sendable {
@@ -511,6 +651,72 @@ struct AlertGuardEngine: Sendable {
     mutating func clearLeakCooldown(appName: String, host: String) {
         let key = "leak|\(appName)|\(host.lowercased())"
         cooldownUntilByKey.removeValue(forKey: key)
+    }
+
+    private static let publicDomainSuffixes: Set<String> = [
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+        "co.uk", "org.uk", "ac.uk", "gov.uk",
+        "com.au", "net.au", "org.au",
+        "com.hk", "com.tw", "com.sg", "co.kr", "com.br", "com.in", "com.mx", "com.nz",
+        "cloud.goog", "appspot.com", "cloudfront.net", "amazonaws.com",
+        "azureedge.net", "azurefd.net", "github.io", "pages.dev",
+        "workers.dev", "vercel.app", "netlify.app"
+    ]
+
+    /// Returns the most specific high-risk parent domain from the user's watchlist that safely
+    /// covers `host` for automatic `DOMAIN-SUFFIX` escalation. Never returns public suffixes,
+    /// single-label TLDs, app bundle names (`.app`), or domains not present in `keywords`.
+    static func safeHighRiskParentDomain(
+        for host: String,
+        keywords: [String] = HUDSettings.defaultHighRiskKeywords
+    ) -> String? {
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !h.isEmpty,
+              ExitIPDriftChecker.normalizeValidIP(h) == nil else {
+            return nil
+        }
+
+        var bestMatch: String? = nil
+        for rawKw in keywords {
+            let kw = HUDSettings.normalizeKeyword(rawKw)
+            guard !kw.isEmpty,
+                  !kw.contains("/"),
+                  !kw.hasSuffix(".app"),
+                  kw.contains(".") else {
+                continue
+            }
+            let labels = kw.split(separator: ".", omittingEmptySubsequences: false)
+            guard labels.count >= 2,
+                  labels.allSatisfy({ !$0.isEmpty }),
+                  !publicDomainSuffixes.contains(kw) else {
+                continue
+            }
+            if h == kw || h.hasSuffix("." + kw) {
+                if let current = bestMatch {
+                    if kw.count > current.count {
+                        bestMatch = kw
+                    }
+                } else {
+                    bestMatch = kw
+                }
+            }
+        }
+        return bestMatch
+    }
+
+    /// Selects active leaking connection IDs that should be immediately terminated (Fail-Closed)
+    /// because they are not being atomically pulled back in the current tick.
+    static func selectStrictKillConnectionIDs(
+        leakingConnectionIDs: Set<String>,
+        scheduledAutoPullbackConnectionIDs: Set<String>,
+        guardActive: Bool,
+        strictKillEnabled: Bool
+    ) -> [String] {
+        guard guardActive, strictKillEnabled, !leakingConnectionIDs.isEmpty else {
+            return []
+        }
+        return leakingConnectionIDs.subtracting(scheduledAutoPullbackConnectionIDs).sorted()
     }
 
     /// Strict exact/subdomain match used before silently auto-writing a permanent Dedicated-lane domain rule.

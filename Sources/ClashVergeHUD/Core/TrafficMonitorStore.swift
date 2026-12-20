@@ -334,6 +334,13 @@ final class TrafficMonitorStore: ObservableObject {
     @Published var isStaticIPUnhealthy: Bool = false
     @Published var staticIPLatencyMs: Int? = nil
     @Published var isProbingStaticIPHealth: Bool = false
+    @Published var isExitIPDrifted: Bool = false
+    @Published var detectedDedicatedExitIP: String? = nil
+    @Published var lastExitIPProbeDate: Date? = nil
+    @Published var isProbingExitIP: Bool = false
+    @Published var exitIPProbeError: String? = nil
+    @Published var isGuardDegraded: Bool = false
+    @Published var persistentAutoHealFailureLabel: String? = nil
     @Published var recentAutoHeal: RecentAutoHealRecord? = nil
     @Published private(set) var cachedRulesVersion: Int = 0
 
@@ -372,6 +379,57 @@ final class TrafficMonitorStore: ObservableObject {
 
     var hasAmberWarning: Bool {
         quotaGuardStatus.hasWarning || !spikingAppBytes.isEmpty
+    }
+
+    var currentHandleAlertMode: HandleAlertMode {
+        HandleAlertMode.resolve(
+            hasActiveLeak: activeLeakItem != nil,
+            hasPersistentAutoHealFailure: persistentAutoHealFailureLabel != nil,
+            isExitIPDrifted: settings.enableDedicatedLane && settings.enableExitIPDriftCheck && isExitIPDrifted,
+            isGuardDegraded: isGuardDegraded,
+            isStaticIPUnhealthy: settings.enableDedicatedLane && isStaticIPUnhealthy,
+            hasAmberWarning: hasAmberWarning
+        )
+    }
+
+    var autoDetectedExitProbeProxy: String? {
+        let dedicated = effectiveDedicatedProxyNames
+        if let matched = bypassSummary.dedicatedListeners.first(where: { dedicated.contains($0.proxy) }) {
+            return "http://127.0.0.1:\(matched.port)"
+        }
+        if let first = bypassSummary.dedicatedListeners.first {
+            return "http://127.0.0.1:\(first.port)"
+        }
+        return nil
+    }
+
+    var effectiveExitProbeProxy: String {
+        let manual = settings.dedicatedExitProbeProxy.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !manual.isEmpty { return manual }
+        return autoDetectedExitProbeProxy ?? ""
+    }
+
+    var guardDegradedSummaryText: String? {
+        guard isGuardDegraded else { return nil }
+        if !isConnected {
+            return L10n.t("Clash core offline — AI leak guard inactive", "Clash 内核已断连，高危走偏守卫暂停")
+        }
+        if mountStatus == .mountedPendingReload {
+            return L10n.t("Reload profile in Clash Verge to activate guard", "脚本已挂载，需在 Clash Verge 刷新配置激活守卫")
+        }
+        return L10n.t("Hot-reroute unmounted — auto-pullback disabled", "一键改分流规则集未挂载，自动拉回已失效")
+    }
+
+    nonisolated static func computeGuardDegraded(
+        enableDedicatedLane: Bool,
+        enableHighRiskGuard: Bool,
+        isConnected: Bool,
+        mountStatus: RuleMountStatus,
+        hasCompletedInitialCheck: Bool
+    ) -> Bool {
+        guard enableDedicatedLane && enableHighRiskGuard else { return false }
+        guard hasCompletedInitialCheck else { return false }
+        return !isConnected || mountStatus != .ready
     }
 
     var activeSpikeBanner: (appName: String, bytes: Int64)? {
@@ -461,9 +519,15 @@ final class TrafficMonitorStore: ObservableObject {
     private var isPollingInFlight: Bool = false
     private var hasCheckedInitialMountStatus: Bool = false
     private var ruleMutationGeneration: Int = 0
-    private var autoPullbackAttemptedAt: [String: Date] = [:]
+    private var autoPullbackTracker = AutoPullbackRetryTracker()
     private var inFlightAutoPullbackIDs: Set<String> = []
-    private let autoPullbackCooldownSeconds: TimeInterval = 600
+    private var leakingSubdomainsByParent: [String: Set<String>] = [:]
+    private var inFlightStrictKillIDs: Set<String> = []
+    private var lastStrictKillToastDate: Date = .distantPast
+    private var exitIPProbeGen: Int = 0
+    private var lastExitIPProbeAttemptDate: Date = .distantPast
+    private var lastExitIPDriftAlertKey: String = ""
+    private var lastExitIPDriftAlertDate: Date = .distantPast
 
     private let historyTTL: TimeInterval = 600
     private let splitByDomainApps: Set<String> = [
@@ -593,6 +657,7 @@ final class TrafficMonitorStore: ObservableObject {
         nextStaticIPHealthRetryDate = nil
         staticIPHealthTracker.clearFailureStreak()
         staticIPHealthProbeGen &+= 1
+        exitIPProbeGen &+= 1
         loopbackServer.ensureListening()
         refreshMountStatusAsync()
         pollOnce(forceUIRebuild: true)
@@ -695,6 +760,19 @@ final class TrafficMonitorStore: ObservableObject {
         }
     }
 
+    private func recomputeGuardDegradedState() {
+        let degraded = Self.computeGuardDegraded(
+            enableDedicatedLane: settings.enableDedicatedLane,
+            enableHighRiskGuard: settings.enableHighRiskGuard,
+            isConnected: isConnected,
+            mountStatus: mountStatus,
+            hasCompletedInitialCheck: hasCheckedInitialMountStatus
+        )
+        if isGuardDegraded != degraded {
+            isGuardDegraded = degraded
+        }
+    }
+
     func refreshMountStatusAsync() {
         guard !isDemoMode else { return }
         let scriptPath = self.activeScriptPath
@@ -703,9 +781,11 @@ final class TrafficMonitorStore: ObservableObject {
             let status = manager.checkMountStatus(scriptPath: scriptPath)
             Task { @MainActor in
                 guard let self else { return }
+                self.hasCheckedInitialMountStatus = true
                 if self.mountStatus != status {
                     self.mountStatus = status
                 }
+                self.recomputeGuardDegradedState()
                 self.recomputeMountedScriptOutdated()
             }
         }
@@ -751,6 +831,8 @@ final class TrafficMonitorStore: ObservableObject {
                 guard let self else { return }
                 self.isApplyingRuleChange = false
                 self.mountStatus = nextStatus
+                self.hasCheckedInitialMountStatus = true
+                self.recomputeGuardDegradedState()
                 self.recomputeMountedScriptOutdated()
                 switch result {
                 case .success(let backupURL):
@@ -805,6 +887,8 @@ final class TrafficMonitorStore: ObservableObject {
                 guard let self else { return }
                 self.isApplyingRuleChange = false
                 self.mountStatus = nextStatus
+                self.hasCheckedInitialMountStatus = true
+                self.recomputeGuardDegradedState()
                 self.recomputeMountedScriptOutdated()
                 switch result {
                 case .success(let msg):
@@ -1895,6 +1979,13 @@ final class TrafficMonitorStore: ObservableObject {
         let dedicatedChanged = next.enableDedicatedLane != settings.enableDedicatedLane
             || next.dedicatedProxyNames != settings.dedicatedProxyNames
             || next.dedicatedBlockUDP != settings.dedicatedBlockUDP
+        let guardPolicyChanged = next.enableDedicatedLane != settings.enableDedicatedLane
+            || next.enableHighRiskGuard != settings.enableHighRiskGuard
+            || next.highRiskKeywords != settings.highRiskKeywords
+        let exitIPConfigChanged = next.enableDedicatedLane != settings.enableDedicatedLane
+            || next.enableExitIPDriftCheck != settings.enableExitIPDriftCheck
+            || next.expectedDedicatedExitIP != settings.expectedDedicatedExitIP
+            || next.dedicatedExitProbeProxy != settings.dedicatedExitProbeProxy
         let regionChanged = next.preferredRegionFilter != settings.preferredRegionFilter
 
         settings = next
@@ -1906,6 +1997,19 @@ final class TrafficMonitorStore: ObservableObject {
         }
         if !next.enableDedicatedLane || !next.enableStaticIPHealthCheck {
             resetStaticIPHealthState()
+        }
+        if guardPolicyChanged {
+            autoPullbackTracker.clearAll()
+            leakingSubdomainsByParent.removeAll()
+            if persistentAutoHealFailureLabel != nil {
+                persistentAutoHealFailureLabel = nil
+            }
+        }
+        if exitIPConfigChanged {
+            resetExitIPDriftState()
+            if next.enableDedicatedLane && next.enableExitIPDriftCheck && isConnected {
+                runExitIPProbe(now: Date(), force: false)
+            }
         }
         if dedicatedChanged || langChanged {
             loadLocalConfigMetadata()
@@ -1919,6 +2023,7 @@ final class TrafficMonitorStore: ObservableObject {
                 updateProxyInventory(from: cachedProxiesMap)
             }
         }
+        recomputeGuardDegradedState()
         recomputeMountedScriptOutdated()
         reclassifyTrackedLeaksAndAlerts()
         if socketChanged || groupChanged {
@@ -2134,6 +2239,180 @@ final class TrafficMonitorStore: ObservableObject {
         LaunchAtLoginManager.openSystemLoginItemsSettings()
     }
 
+    // MARK: - Dedicated Exit IP Drift Verification
+
+    @discardableResult
+    func updateExpectedDedicatedExitIP(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return updateSettings { $0.expectedDedicatedExitIP = "" }
+        }
+        guard let normalized = ExitIPDriftChecker.normalizeValidIP(trimmed) else {
+            feedbackToast = ActionFeedbackToast(
+                message: L10n.t("Enter a valid IPv4 or IPv6 address (e.g. 203.0.113.10)", "请输入有效的 IPv4 或 IPv6 地址（例如 203.0.113.10）"),
+                isError: true,
+                showUndo: false
+            )
+            return false
+        }
+        return updateSettings { $0.expectedDedicatedExitIP = normalized }
+    }
+
+    @discardableResult
+    func updateDedicatedExitProbeProxy(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return updateSettings { $0.dedicatedExitProbeProxy = "" }
+        }
+        guard let parsed = ExitIPDriftChecker.parseProxyEndpoint(trimmed) else {
+            feedbackToast = ActionFeedbackToast(
+                message: L10n.t("Enter proxy as http://127.0.0.1:PORT or socks5://127.0.0.1:PORT", "代理格式需为 http://127.0.0.1:端口 或 socks5://127.0.0.1:端口"),
+                isError: true,
+                showUndo: false
+            )
+            return false
+        }
+        return updateSettings { $0.dedicatedExitProbeProxy = parsed.displayString }
+    }
+
+    func recheckExitIPNow() {
+        if isDemoMode {
+            feedbackToast = ActionFeedbackToast(
+                message: L10n.t("Demo mode: simulated exit IP verification passed.", "演示模式：已模拟出口 IP 核验通过（零网络请求）。"),
+                isError: false,
+                showUndo: false
+            )
+            return
+        }
+        guard settings.enableDedicatedLane else { return }
+        guard ExitIPDriftChecker.normalizeValidIP(settings.expectedDedicatedExitIP) != nil else {
+            feedbackToast = ActionFeedbackToast(
+                message: L10n.t("Set an Expected Exit IP first.", "请先填写「期望出口 IP」。"),
+                isError: true,
+                showUndo: false
+            )
+            return
+        }
+        guard ExitIPDriftChecker.parseProxyEndpoint(effectiveExitProbeProxy) != nil else {
+            feedbackToast = ActionFeedbackToast(
+                message: L10n.t("Set a valid Probe Proxy (e.g. http://127.0.0.1:PORT).", "请先填写有效的「检测代理地址」（例如 http://127.0.0.1:端口）。"),
+                isError: true,
+                showUndo: false
+            )
+            return
+        }
+        runExitIPProbe(now: Date(), force: true)
+    }
+
+    private func resetExitIPDriftState() {
+        exitIPProbeGen &+= 1
+        lastExitIPProbeAttemptDate = .distantPast
+        lastExitIPDriftAlertKey = ""
+        lastExitIPDriftAlertDate = .distantPast
+        if isExitIPDrifted { isExitIPDrifted = false }
+        if detectedDedicatedExitIP != nil { detectedDedicatedExitIP = nil }
+        if exitIPProbeError != nil { exitIPProbeError = nil }
+    }
+
+    private func checkExitIPDriftIfNeeded(at now: Date) {
+        guard settings.enableDedicatedLane,
+              settings.enableExitIPDriftCheck,
+              ExitIPDriftChecker.normalizeValidIP(settings.expectedDedicatedExitIP) != nil,
+              ExitIPDriftChecker.parseProxyEndpoint(effectiveExitProbeProxy) != nil else {
+            if isExitIPDrifted || exitIPProbeError != nil {
+                resetExitIPDriftState()
+            }
+            return
+        }
+        guard isConnected, now >= suppressHealthProbeUntil else { return }
+        let interval: TimeInterval = isExitIPDrifted ? 120 : 600
+        guard now.timeIntervalSince(lastExitIPProbeAttemptDate) >= interval else { return }
+        runExitIPProbe(now: now, force: false)
+    }
+
+    private func runExitIPProbe(now: Date, force: Bool) {
+        guard !isProbingExitIP else { return }
+        guard settings.enableDedicatedLane,
+              let expectedIP = ExitIPDriftChecker.normalizeValidIP(settings.expectedDedicatedExitIP),
+              let proxyEndpoint = ExitIPDriftChecker.parseProxyEndpoint(effectiveExitProbeProxy) else {
+            return
+        }
+        if !force && !settings.enableExitIPDriftCheck { return }
+
+        isProbingExitIP = true
+        lastExitIPProbeAttemptDate = now
+        let gen = exitIPProbeGen
+        let laneTitle = dedicatedLaneDisplayName
+
+        Task.detached(priority: .utility) { [weak self] in
+            let detected = await ExitIPDriftChecker.probeExitIP(proxy: proxyEndpoint, timeoutSeconds: 5.0)
+            await MainActor.run {
+                guard let self else { return }
+                self.isProbingExitIP = false
+                guard self.exitIPProbeGen == gen,
+                      self.settings.enableDedicatedLane,
+                      (force || self.settings.enableExitIPDriftCheck) else {
+                    return
+                }
+
+                let verdict = ExitIPDriftChecker.evaluate(expectedRaw: expectedIP, detectedRaw: detected)
+                switch verdict {
+                case .matched(let ip):
+                    self.detectedDedicatedExitIP = ip
+                    self.lastExitIPProbeDate = Date()
+                    self.exitIPProbeError = nil
+                    if self.isExitIPDrifted { self.isExitIPDrifted = false }
+                    self.lastExitIPDriftAlertKey = ""
+                    if force {
+                        self.feedbackToast = ActionFeedbackToast(
+                            message: L10n.t("Exit IP verified: \(ip)", "出口 IP 核验一致：\(ip)"),
+                            isError: false,
+                            showUndo: false
+                        )
+                    }
+                case .drifted(let expected, let actual):
+                    self.detectedDedicatedExitIP = actual
+                    self.lastExitIPProbeDate = Date()
+                    self.exitIPProbeError = nil
+                    if !self.isExitIPDrifted { self.isExitIPDrifted = true }
+                    let alertKey = "\(expected)->\(actual)"
+                    let nowDate = Date()
+                    if force || alertKey != self.lastExitIPDriftAlertKey || nowDate.timeIntervalSince(self.lastExitIPDriftAlertDate) >= 1800 {
+                        self.lastExitIPDriftAlertKey = alertKey
+                        self.lastExitIPDriftAlertDate = nowDate
+                        self.onAlertTriggered?(
+                            L10n.t("\(laneTitle) Exit IP Drifted!", "\(laneTitle)出口 IP 发生漂移！"),
+                            L10n.t(
+                                "Expected \(expected), detected \(actual). Check your dedicated proxy before using sensitive accounts.",
+                                "期望出口 \(expected)，实测出口 \(actual)，请立即核查专属代理出口后再操作敏感账号。"
+                            ),
+                            true
+                        )
+                    }
+                    if force {
+                        self.feedbackToast = ActionFeedbackToast(
+                            message: L10n.t("IP drift detected: got \(actual) (expected \(expected))", "检测到出口 IP 漂移：实测 \(actual)（期望 \(expected)）"),
+                            isError: true,
+                            showUndo: false
+                        )
+                    }
+                case .probeFailed:
+                    // Do not falsely flag drift when probe cannot connect; reachability health check handles outages.
+                    self.exitIPProbeError = L10n.t("Probe unreachable (timeout)", "检测请求超时（未误报漂移）")
+                    if force {
+                        self.feedbackToast = ActionFeedbackToast(
+                            message: L10n.t("Exit IP probe timed out via \(proxyEndpoint.displayString)", "通过 \(proxyEndpoint.displayString) 探测出口 IP 超时"),
+                            isError: true,
+                            showUndo: false
+                        )
+                    }
+                case .unconfigured:
+                    break
+                }
+            }
+        }
+    }
+
     private func evaluateQuotaOnlyNow() {
         let (status, events) = alertEngine.evaluateQuotaOnly(quota, now: Date())
         if quotaGuardStatus != status {
@@ -2147,8 +2426,29 @@ final class TrafficMonitorStore: ObservableObject {
     private func clearResolvedLeaks(coveredBy rules: [RuleOverride]) {
         let dedicatedRules = rules.filter { $0.lane == .dedicated }
         guard !dedicatedRules.isEmpty else { return }
+        for rule in dedicatedRules {
+            autoPullbackTracker.clear(targetID: rule.id)
+        }
+        persistentAutoHealFailureLabel = autoPullbackTracker.primaryPersistentFailureLabel
+
         var changed = false
         for (id, var conn) in tracked where conn.isLeak {
+            if dedicatedRules.contains(where: { Self.connectionMatches(conn, rule: $0) }) {
+                conn.isLeak = false
+                tracked[id] = conn
+                changed = true
+            }
+        }
+        if changed {
+            rebuildPublishedLanes()
+        }
+    }
+
+    private func clearInactiveResolvedLeaks(coveredBy rules: [RuleOverride]) {
+        let dedicatedRules = rules.filter { $0.lane == .dedicated }
+        guard !dedicatedRules.isEmpty else { return }
+        var changed = false
+        for (id, var conn) in tracked where conn.isLeak && !conn.isActive {
             if dedicatedRules.contains(where: { Self.connectionMatches(conn, rule: $0) }) {
                 conn.isLeak = false
                 tracked[id] = conn
@@ -2203,26 +2503,7 @@ final class TrafficMonitorStore: ObservableObject {
     }
 
     private nonisolated static func connectionMatches(_ conn: TrackedConnection, rule: RuleOverride) -> Bool {
-        switch rule.matchType {
-        case .domain:
-            return conn.host.caseInsensitiveCompare(rule.value) == .orderedSame
-        case .domainSuffix:
-            let h = conn.host.lowercased()
-            let v = rule.value.lowercased()
-            return h == v || h.hasSuffix("." + v)
-        case .ipCIDR:
-            let ip = rule.value.split(separator: "/", maxSplits: 1).first.map(String.init) ?? rule.value
-            return conn.host.caseInsensitiveCompare(ip) == .orderedSame
-                || ClashConfigReader.isIPv4(conn.host, containedInAnyCIDR: [rule.value])
-        case .processPathRegex:
-            if let regex = try? NSRegularExpression(pattern: rule.value, options: [.caseInsensitive]) {
-                let ns = conn.processPath as NSString
-                return regex.firstMatch(in: conn.processPath, range: NSRange(location: 0, length: ns.length)) != nil
-            }
-            return false
-        case .processName:
-            return conn.rawProcess.caseInsensitiveCompare(rule.value) == .orderedSame
-        }
+        rule.matches(host: conn.host, rawProcess: conn.rawProcess, processPath: conn.processPath)
     }
 
     // MARK: - Poll Real Mihomo Socket
@@ -2268,6 +2549,7 @@ final class TrafficMonitorStore: ObservableObject {
                     }
                 }
                 guard let connResp else {
+                    self.hasCheckedInitialMountStatus = true
                     if self.isConnected || self.lastPollError == nil {
                         self.isConnected = false
                         self.staticIPHealthTracker.clearFailureStreak()
@@ -2277,10 +2559,12 @@ final class TrafficMonitorStore: ObservableObject {
                             "未连上 Clash Verge 内核（请确认 Clash Verge 正在运行）"
                         )
                     }
+                    self.recomputeGuardDegradedState()
                     return
                 }
                 if !self.isConnected { self.isConnected = true }
                 if self.lastPollError != nil { self.lastPollError = nil }
+                self.recomputeGuardDegradedState()
 
                 if let proxies = proxyResp?.proxies {
                     self.updateProxyInventory(from: proxies)
@@ -2414,42 +2698,169 @@ final class TrafficMonitorStore: ObservableObject {
             self.spikingAppBytes = eval.spikingAppBytes
         }
         let sampleByID = Dictionary(uniqueKeysWithValues: activeSamples.map { ($0.id, $0) })
-        var attemptedPullbackTargets = Set<String>()
+        let guardActive = settings.enableDedicatedLane && settings.enableHighRiskGuard
+        let leakingSamples = eval.leakingConnectionIDs.compactMap { sampleByID[$0] }
 
+        // Pass 1: Resolve all leaking samples into candidate overrides (with DOMAIN-SUFFIX
+        // auto-upgrade when >= 2 distinct subdomains under a whitelisted high-risk parent leak).
+        let resolution = Self.resolveAutoPullbackBatch(
+            samples: leakingSamples,
+            keywords: settings.highRiskKeywords,
+            tunExcludedRawCIDRs: bypassSummary.tunExcludedRawCIDRs,
+            currentOverrides: managedOverrides,
+            observedSubdomainsByParent: &leakingSubdomainsByParent,
+            now: now
+        )
+
+        // Pass 2: Real post-commit verification against live /connections.
+        var activeLeakingTargetIDs = Set<String>()
+        let dedicatedOverrides = managedOverrides.filter { $0.lane == .dedicated }
+        for sample in leakingSamples {
+            if let candidate = resolution.candidateByConnectionID[sample.id] {
+                activeLeakingTargetIDs.insert(candidate.id)
+            }
+            for rule in dedicatedOverrides where rule.matches(host: sample.host, rawProcess: sample.rawProcess, processPath: sample.processPath) {
+                activeLeakingTargetIDs.insert(rule.id)
+            }
+        }
+        let verifyOutcome = autoPullbackTracker.verifyPending(activeLeakingTargetIDs: activeLeakingTargetIDs, now: now)
+        if !verifyOutcome.verifiedHealedIDs.isEmpty {
+            let healedSet = Set(verifyOutcome.verifiedHealedIDs)
+            let healedRules = managedOverrides.filter { healedSet.contains($0.id) }
+            clearInactiveResolvedLeaks(coveredBy: healedRules)
+        }
+        if !verifyOutcome.persistentlyFailedIDs.isEmpty {
+            let failedLabels = verifyOutcome.persistentlyFailedIDs.compactMap { autoPullbackTracker.entries[$0]?.displayLabel }
+            let joined = failedLabels.isEmpty ? L10n.t("High-risk target", "高危目标") : failedLabels.joined(separator: ", ")
+            onAlertTriggered?(
+                L10n.t("AI Auto-Heal Exhausted", "高危 AI 连续自动拉回失败"),
+                L10n.t(
+                    "\(joined) is still leaking after \(AutoPullbackRetryTracker.defaultMaxAttempts) auto-heal attempts. Persistent red alert active.",
+                    "\(joined) 连续 \(AutoPullbackRetryTracker.defaultMaxAttempts) 次自动拉回后仍走偏，已保持常驻红灯告警。"
+                ),
+                true
+            )
+        }
+        // Clear persistent failure badge if the failed target is now cleanly observed on Dedicated lane with no leaks.
+        if autoPullbackTracker.hasPersistentFailures {
+            let persistentIDs = autoPullbackTracker.entries.compactMap { $0.value.isPersistentlyFailed ? $0.key : nil }
+            for pid in persistentIDs where !activeLeakingTargetIDs.contains(pid) {
+                if let rule = dedicatedOverrides.first(where: { $0.id == pid }),
+                   activeSamples.contains(where: { $0.lane == .dedicated && !$0.isRejected && rule.matches(host: $0.host, rawProcess: $0.rawProcess, processPath: $0.processPath) }) {
+                    autoPullbackTracker.clear(targetID: pid)
+                }
+            }
+        }
+        let nextPersistentFailure = autoPullbackTracker.primaryPersistentFailureLabel
+        if persistentAutoHealFailureLabel != nextPersistentFailure {
+            persistentAutoHealFailureLabel = nextPersistentFailure
+        }
+
+        // Pass 3: Collect all eligible auto-pullback candidates into ONE atomic batch commit.
+        var batchCandidates: [RuleOverride] = []
+        var batchCandidateIDs = Set<String>()
+        var batchSamples: [ProxyConnectionSample] = []
+        var scheduledAutoPullbackConnIDs = Set<String>()
+        var silentAlertSuppressionKeys = Set<String>()
+        var escalationReasonBySampleKey: [String: String] = [:]
+
+        if guardActive && settings.autoPullbackHighRiskLeaks {
+            for sample in leakingSamples {
+                let sampleKey = "\(sample.baseAppName)|\(sample.host.lowercased())"
+                guard mountStatus == .ready else {
+                    escalationReasonBySampleKey[sampleKey] = L10n.t("Hot-reroute is not ready", "一键改分流未就绪，无法自动拉回")
+                    continue
+                }
+                if let reason = resolution.blockedReasonByConnectionID[sample.id] {
+                    escalationReasonBySampleKey[sampleKey] = reason
+                    continue
+                }
+                guard let candidate = resolution.candidateByConnectionID[sample.id] else { continue }
+
+                if inFlightAutoPullbackIDs.contains(candidate.id) {
+                    silentAlertSuppressionKeys.insert(sampleKey)
+                    alertEngine.clearLeakCooldown(appName: sample.baseAppName, host: sample.host)
+                    continue
+                }
+
+                switch autoPullbackTracker.eligibility(for: candidate.id, now: now) {
+                case .allowed:
+                    if batchCandidateIDs.insert(candidate.id).inserted {
+                        batchCandidates.append(candidate)
+                    }
+                    batchSamples.append(sample)
+                    scheduledAutoPullbackConnIDs.insert(sample.id)
+                    silentAlertSuppressionKeys.insert(sampleKey)
+                    alertEngine.clearLeakCooldown(appName: sample.baseAppName, host: sample.host)
+                case .pendingVerification:
+                    silentAlertSuppressionKeys.insert(sampleKey)
+                    alertEngine.clearLeakCooldown(appName: sample.baseAppName, host: sample.host)
+                case .inBackoff(let remaining):
+                    let sec = max(1, Int(ceil(remaining)))
+                    escalationReasonBySampleKey[sampleKey] = L10n.t(
+                        "Still leaking; retrying auto-heal in \(sec)s",
+                        "自动拉回后仍走偏，\(sec) 秒后短退避重试"
+                    )
+                case .exhausted:
+                    escalationReasonBySampleKey[sampleKey] = L10n.t(
+                        "Still leaking after \(AutoPullbackRetryTracker.defaultMaxAttempts) retries",
+                        "已重试 \(AutoPullbackRetryTracker.defaultMaxAttempts) 次仍走偏，请手动核查"
+                    )
+                }
+            }
+
+            if !batchCandidates.isEmpty {
+                if !isApplyingRuleChange {
+                    dispatchBatchAutoPullback(candidates: batchCandidates, samples: batchSamples, at: now)
+                } else {
+                    // Busy applying another mutation right now: let strict kill protect them this tick
+                    // and retry the batch on the next tick.
+                    scheduledAutoPullbackConnIDs.removeAll()
+                }
+            }
+        }
+
+        // Pass 4: Emit notifications (suppressing duplicates for silently auto-healed targets).
         for event in eval.events {
             if case .highRiskLeak(let appName, let host, let exitNode) = event.kind,
-               settings.enableDedicatedLane,
+               guardActive,
                settings.autoPullbackHighRiskLeaks {
-                if let sample = eval.leakingConnectionIDs
-                    .compactMap({ sampleByID[$0] })
-                    .first(where: { $0.baseAppName == appName && $0.host.caseInsensitiveCompare(host) == .orderedSame }) {
-                    switch tryScheduleAutoPullback(for: sample, at: now, attemptedInThisTick: &attemptedPullbackTargets) {
-                    case .handledSilently:
-                        alertEngine.clearLeakCooldown(appName: appName, host: host)
-                        continue
-                    case .busyRetryNextTick:
-                        alertEngine.clearLeakCooldown(appName: appName, host: host)
-                        continue
-                    case .escalateAlert(let reason):
-                        onAlertTriggered?(
-                            L10n.t("AI Auto-Heal Failed", "高危 AI 自动拉回失败告警"),
-                            L10n.t(
-                                "\(appName) accessed \(host) via \(exitNode) (\(reason))",
-                                "\(appName) 访问 \(host) 走了 \(exitNode)（\(reason)）"
-                            ),
-                            true
-                        )
-                        continue
-                    }
+                let sampleKey = "\(appName)|\(host.lowercased())"
+                if silentAlertSuppressionKeys.contains(sampleKey) {
+                    continue
                 }
-                onAlertTriggered?(event.title, event.body, event.isCritical)
-            } else {
-                onAlertTriggered?(event.title, event.body, event.isCritical)
+                if let reason = escalationReasonBySampleKey[sampleKey] {
+                    let killNote = settings.strictKillUnresolvedLeaks
+                        ? L10n.t(" · Active socket dropped", " · 已强硬断连止血")
+                        : ""
+                    onAlertTriggered?(
+                        L10n.t("AI Auto-Heal Failed", "高危 AI 自动拉回失败告警"),
+                        L10n.t(
+                            "\(appName) accessed \(host) via \(exitNode) (\(reason)\(killNote))",
+                            "\(appName) 访问 \(host) 走了 \(exitNode)（\(reason)\(killNote)）"
+                        ),
+                        true
+                    )
+                    continue
+                }
             }
+            onAlertTriggered?(event.title, event.body, event.isCritical)
+        }
+
+        // Pass 5: Fail-Closed strict kill for any unresolved leaking connections.
+        let strictKillIDs = AlertGuardEngine.selectStrictKillConnectionIDs(
+            leakingConnectionIDs: eval.leakingConnectionIDs,
+            scheduledAutoPullbackConnectionIDs: scheduledAutoPullbackConnIDs,
+            guardActive: guardActive,
+            strictKillEnabled: settings.strictKillUnresolvedLeaks
+        )
+        if !strictKillIDs.isEmpty {
+            strictKillLeakingConnections(strictKillIDs, at: now)
         }
 
         checkAndRolloverStaticIPCycleIfNeeded(at: now)
         checkStaticIPHealthIfNeeded(at: now)
+        checkExitIPDriftIfNeeded(at: now)
         if let heal = recentAutoHeal, now.timeIntervalSince(heal.healedAt) > 1800 {
             recentAutoHeal = nil
         }
@@ -2461,86 +2872,157 @@ final class TrafficMonitorStore: ObservableObject {
         }
     }
 
-    private enum AutoPullbackDecision {
-        case handledSilently
-        case busyRetryNextTick
-        case escalateAlert(String)
+    struct AutoPullbackBatchResolution: Sendable {
+        var candidateByConnectionID: [String: RuleOverride] = [:]
+        var blockedReasonByConnectionID: [String: String] = [:]
     }
 
-    private func tryScheduleAutoPullback(
-        for sample: ProxyConnectionSample,
-        at now: Date,
-        attemptedInThisTick: inout Set<String>
-    ) -> AutoPullbackDecision {
-        guard mountStatus == .ready else {
-            return .escalateAlert(L10n.t("Hot-reroute is not ready", "一键改分流未就绪，无法自动拉回"))
-        }
-        if ClashConfigReader.isIPv4(sample.host, containedInAnyCIDR: bypassSummary.tunExcludedRawCIDRs)
-            || RouteSimulator.isLoopbackHost(sample.host) {
-            return .escalateAlert(L10n.t("Address bypasses Clash rule engine", "该地址绕开 Clash 规则引擎，无法自动拉回"))
+    /// Resolves a tick's leaking connections into deduplicated `RuleOverride` candidates.
+    /// Automatically upgrades to `DOMAIN-SUFFIX,<parent>` when >= 2 distinct subdomains under
+    /// a whitelisted, non-public-suffix high-risk parent domain have been observed leaking.
+    nonisolated static func resolveAutoPullbackBatch(
+        samples: [ProxyConnectionSample],
+        keywords: [String],
+        tunExcludedRawCIDRs: [String],
+        currentOverrides: [RuleOverride],
+        observedSubdomainsByParent: inout [String: Set<String>],
+        now: Date = Date()
+    ) -> AutoPullbackBatchResolution {
+        var result = AutoPullbackBatchResolution()
+        guard !samples.isEmpty else { return result }
+
+        // Seed observed subdomains from existing dedicated exact-domain overrides + current tick leaks.
+        for sample in samples {
+            guard !ClashConfigReader.isIPv4(sample.host, containedInAnyCIDR: tunExcludedRawCIDRs),
+                  !RouteSimulator.isLoopbackHost(sample.host) else {
+                continue
+            }
+            let matchedByProcess = AlertGuardEngine.isHighRiskTarget(
+                host: "",
+                processPath: sample.processPath,
+                rawProcess: sample.rawProcess,
+                keywords: keywords
+            )
+            let safeForAppRule = AlertGuardEngine.isSafeAutoAppProcess(
+                rawProcess: sample.rawProcess,
+                processPath: sample.processPath,
+                keywords: keywords
+            )
+            if matchedByProcess && safeForAppRule {
+                continue
+            }
+            if let parent = AlertGuardEngine.safeHighRiskParentDomain(for: sample.host, keywords: keywords) {
+                var set = observedSubdomainsByParent[parent] ?? Set<String>()
+                for existing in currentOverrides where existing.lane == .dedicated && existing.matchType == .domain {
+                    let h = existing.value.lowercased()
+                    if h == parent || h.hasSuffix("." + parent) {
+                        set.insert(h)
+                    }
+                }
+                set.insert(sample.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                observedSubdomainsByParent[parent] = set
+            }
         }
 
-        let matchedByProcess = AlertGuardEngine.isHighRiskTarget(
-            host: "",
-            processPath: sample.processPath,
-            rawProcess: sample.rawProcess,
-            keywords: settings.highRiskKeywords
+        let existingDedicatedSuffixes = Set(
+            currentOverrides
+                .filter { $0.lane == .dedicated && $0.matchType == .domainSuffix }
+                .map { $0.value.lowercased() }
         )
-        let safeForAppRule = AlertGuardEngine.isSafeAutoAppProcess(
-            rawProcess: sample.rawProcess,
-            processPath: sample.processPath,
-            keywords: settings.highRiskKeywords
-        )
-        let scope: RerouteScope
-        if matchedByProcess && safeForAppRule {
-            scope = .app
-        } else if AlertGuardEngine.isStrictHighRiskDomain(host: sample.host, keywords: settings.highRiskKeywords) {
-            scope = .domain
-        } else {
-            return .escalateAlert(L10n.t("Generic runtime or fuzzy keyword; confirm manually", "命中通用运行环境或模糊关键词，为避免误写规则请手动确认"))
+
+        for sample in samples {
+            if ClashConfigReader.isIPv4(sample.host, containedInAnyCIDR: tunExcludedRawCIDRs)
+                || RouteSimulator.isLoopbackHost(sample.host) {
+                result.blockedReasonByConnectionID[sample.id] = L10n.t("Address bypasses Clash rule engine", "该地址绕开 Clash 规则引擎，无法自动拉回")
+                continue
+            }
+
+            let matchedByProcess = AlertGuardEngine.isHighRiskTarget(
+                host: "",
+                processPath: sample.processPath,
+                rawProcess: sample.rawProcess,
+                keywords: keywords
+            )
+            let safeForAppRule = AlertGuardEngine.isSafeAutoAppProcess(
+                rawProcess: sample.rawProcess,
+                processPath: sample.processPath,
+                keywords: keywords
+            )
+
+            let built: Result<RuleOverride, RerouteError>
+            if matchedByProcess && safeForAppRule {
+                built = RuleOverrideManager.buildRuleOverride(
+                    scope: .app,
+                    host: sample.host,
+                    rawProcess: sample.rawProcess,
+                    processPath: sample.processPath,
+                    appDisplayName: sample.baseAppName,
+                    targetLane: .dedicated,
+                    now: now
+                )
+            } else if AlertGuardEngine.isStrictHighRiskDomain(host: sample.host, keywords: keywords) {
+                if let parent = AlertGuardEngine.safeHighRiskParentDomain(for: sample.host, keywords: keywords),
+                   existingDedicatedSuffixes.contains(parent) || (observedSubdomainsByParent[parent]?.count ?? 0) >= 2 {
+                    built = RuleOverrideManager.buildDomainSuffixOverride(
+                        parentDomain: parent,
+                        targetLane: .dedicated,
+                        now: now
+                    )
+                } else {
+                    built = RuleOverrideManager.buildRuleOverride(
+                        scope: .domain,
+                        host: sample.host,
+                        rawProcess: sample.rawProcess,
+                        processPath: sample.processPath,
+                        appDisplayName: sample.baseAppName,
+                        targetLane: .dedicated,
+                        now: now
+                    )
+                }
+            } else {
+                result.blockedReasonByConnectionID[sample.id] = L10n.t("Generic runtime or fuzzy keyword; confirm manually", "命中通用运行环境或模糊关键词，为避免误写规则请手动确认")
+                continue
+            }
+
+            switch built {
+            case .success(let candidate):
+                result.candidateByConnectionID[sample.id] = candidate
+            case .failure:
+                result.blockedReasonByConnectionID[sample.id] = L10n.t("Missing process or domain identity", "缺少可用进程或域名标识，无法自动拉回")
+            }
         }
 
-        let built = RuleOverrideManager.buildRuleOverride(
-            scope: scope,
-            host: sample.host,
-            rawProcess: sample.rawProcess,
-            processPath: sample.processPath,
-            appDisplayName: sample.baseAppName,
-            targetLane: .dedicated,
-            now: now
-        )
-        guard case .success(let candidate) = built else {
-            return .escalateAlert(L10n.t("Missing process or domain identity", "缺少可用进程或域名标识，无法自动拉回"))
+        return result
+    }
+
+    private func dispatchBatchAutoPullback(
+        candidates: [RuleOverride],
+        samples: [ProxyConnectionSample],
+        at now: Date
+    ) {
+        guard !candidates.isEmpty else { return }
+        for c in candidates {
+            inFlightAutoPullbackIDs.insert(c.id)
+            autoPullbackTracker.recordAttemptStarted(targetID: c.id, displayLabel: c.displayLabel, now: now)
         }
 
-        if autoPullbackAttemptedAt.count > 32 {
-            autoPullbackAttemptedAt = autoPullbackAttemptedAt.filter { now.timeIntervalSince($0.value) < autoPullbackCooldownSeconds }
-        }
-
-        if attemptedInThisTick.contains(candidate.id) || inFlightAutoPullbackIDs.contains(candidate.id) {
-            return .handledSilently
-        }
-        if let lastAttempt = autoPullbackAttemptedAt[candidate.id],
-           now.timeIntervalSince(lastAttempt) < autoPullbackCooldownSeconds {
-            return .escalateAlert(L10n.t("Auto-heal already attempted but still leaking", "已尝试自动拉回但仍走偏，请手动检查"))
-        }
-        if isApplyingRuleChange {
-            return .busyRetryNextTick
-        }
-
-        attemptedInThisTick.insert(candidate.id)
-        inFlightAutoPullbackIDs.insert(candidate.id)
-        autoPullbackAttemptedAt[candidate.id] = now
-
-        let connIDs = matchingActiveConnectionIDs(for: [candidate])
+        var connIDSet = Set(matchingActiveConnectionIDs(for: candidates))
+        for s in samples { connIDSet.insert(s.id) }
+        let connIDs = Array(connIDSet)
         let laneTitle = dedicatedLaneDisplayName
         let blockUDP = settings.dedicatedBlockUDP
+        let strictKillOnFailure = settings.strictKillUnresolvedLeaks
         isApplyingRuleChange = true
         let manager = ruleManager
+        let candidateIDs = candidates.map(\.id)
+        let primaryLabel = candidates.count == 1
+            ? candidates[0].displayLabel
+            : L10n.t("\(candidates.count) targets (\(candidates[0].displayLabel)…)", "\(candidates.count) 项（\(candidates[0].displayLabel) 等）")
+        let primaryRuleID = candidates[0].id
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = manager.applyReroute(
-                override: candidate,
+            let result = manager.applyReroutes(
+                overrides: candidates,
                 matchingConnectionIDs: connIDs,
                 laneLabel: laneTitle,
                 blockDedicatedUDP: blockUDP
@@ -2548,16 +3030,24 @@ final class TrafficMonitorStore: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.isApplyingRuleChange = false
-                self.inFlightAutoPullbackIDs.remove(candidate.id)
+                for id in candidateIDs {
+                    self.inFlightAutoPullbackIDs.remove(id)
+                }
                 self.syncOverrideStateFromManager(isFromAutoHeal: true)
+
                 switch result {
                 case .success(let summary):
+                    // Do NOT blindly clear active leak flags: mark pending verification so the
+                    // immediate next /connections poll confirms whether the leak truly stopped.
+                    for id in candidateIDs {
+                        self.autoPullbackTracker.markPendingVerification(targetID: id)
+                    }
+                    self.clearInactiveResolvedLeaks(coveredBy: candidates)
                     let connTextEN = summary.closedConnections > 0 ? ", closed \(summary.closedConnections) old conn(s)" : ""
                     let connTextZH = summary.closedConnections > 0 ? "，已断开 \(summary.closedConnections) 条旧连接" : ""
-                    self.clearResolvedLeaks(coveredBy: [candidate])
                     self.recentAutoHeal = RecentAutoHealRecord(
-                        targetLabel: candidate.displayLabel,
-                        ruleID: candidate.id,
+                        targetLabel: primaryLabel,
+                        ruleID: primaryRuleID,
                         mutationGeneration: self.ruleMutationGeneration,
                         healedAt: Date()
                     )
@@ -2565,27 +3055,39 @@ final class TrafficMonitorStore: ObservableObject {
                     let udpNoteZH = blockUDP ? "（同步禁 UDP，" : "（"
                     self.feedbackToast = ActionFeedbackToast(
                         message: L10n.t(
-                            "Auto-healed \(candidate.displayLabel) → \(laneTitle)\(udpNoteEN)\(summary.elapsedMs)ms verified\(connTextEN))",
-                            "已自动拉回「\(candidate.displayLabel)」至\(laneTitle)\(udpNoteZH)\(summary.elapsedMs)ms 生效\(connTextZH)）"
+                            "Auto-healed \(primaryLabel) → \(laneTitle)\(udpNoteEN)\(summary.elapsedMs)ms verified\(connTextEN))",
+                            "已自动拉回「\(primaryLabel)」至\(laneTitle)\(udpNoteZH)\(summary.elapsedMs)ms 生效\(connTextZH)）"
                         ),
                         isError: false,
                         showUndo: self.canUndo
                     )
                     self.refreshMihomoRulesIfNeeded(force: true)
                     self.pollOnce(forceUIRebuild: true)
+
                 case .failure(let err):
+                    for id in candidateIDs {
+                        _ = self.autoPullbackTracker.markCommitFailed(targetID: id)
+                    }
+                    self.persistentAutoHealFailureLabel = self.autoPullbackTracker.primaryPersistentFailureLabel
+                    if strictKillOnFailure && !connIDs.isEmpty {
+                        self.strictKillLeakingConnections(connIDs, at: Date())
+                    }
+                    let firstSample = samples.first
+                    let appName = firstSample?.baseAppName ?? primaryLabel
+                    let host = firstSample?.host ?? primaryLabel
+                    let exitNode = firstSample?.exitNode ?? ""
                     self.onAlertTriggered?(
                         L10n.t("AI Auto-Heal Failed", "高危 AI 自动拉回失败告警"),
                         L10n.t(
-                            "\(sample.baseAppName) accessed \(sample.host) via \(sample.exitNode); auto-heal failed: \(err.localizedDescription)",
-                            "\(sample.baseAppName) 访问 \(sample.host) 走了 \(sample.exitNode)，自动拉回失败：\(err.localizedDescription)"
+                            "\(appName) accessed \(host) via \(exitNode); auto-heal failed: \(err.localizedDescription)",
+                            "\(appName) 访问 \(host) 走了 \(exitNode)，自动拉回失败：\(err.localizedDescription)"
                         ),
                         true
                     )
                     self.feedbackToast = ActionFeedbackToast(
                         message: L10n.t(
-                            "Auto-heal for \(candidate.displayLabel) failed: \(err.localizedDescription)",
-                            "自动拉回「\(candidate.displayLabel)」失败：\(err.localizedDescription)"
+                            "Auto-heal for \(primaryLabel) failed: \(err.localizedDescription)",
+                            "自动拉回「\(primaryLabel)」失败：\(err.localizedDescription)"
                         ),
                         isError: true,
                         showUndo: false
@@ -2594,7 +3096,41 @@ final class TrafficMonitorStore: ObservableObject {
                 }
             }
         }
-        return .handledSilently
+    }
+
+    private func strictKillLeakingConnections(_ ids: [String], at now: Date) {
+        let targets = ids.filter { !inFlightStrictKillIDs.contains($0) }
+        guard !targets.isEmpty else { return }
+        for id in targets {
+            inFlightStrictKillIDs.insert(id)
+        }
+
+        let client = mihomoClient
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var killed = 0
+            for id in targets {
+                if case .success = client.closeConnection(id: id) {
+                    killed += 1
+                }
+            }
+            Task { @MainActor in
+                guard let self else { return }
+                for id in targets {
+                    self.inFlightStrictKillIDs.remove(id)
+                }
+                if killed > 0, now.timeIntervalSince(self.lastStrictKillToastDate) >= 10 {
+                    self.lastStrictKillToastDate = now
+                    self.feedbackToast = ActionFeedbackToast(
+                        message: L10n.t(
+                            "Fail-closed: dropped \(killed) unresolved leaking connection(s)",
+                            "强硬止血：已主动掐断 \(killed) 条走偏连接"
+                        ),
+                        isError: true,
+                        showUndo: false
+                    )
+                }
+            }
+        }
     }
 
     private func rebuildPublishedLanes() {

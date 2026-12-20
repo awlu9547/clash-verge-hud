@@ -1,14 +1,47 @@
 import AppKit
 import SwiftUI
 
-enum HandleAlertMode: Equatable {
+enum HandleAlertMode: Equatable, Sendable {
     case none
     case leakRed
+    case ipDriftRed
+    case guardDegradedRed
     case staticDownRed
     case quotaAmber
 
     var isCritical: Bool {
-        self == .leakRed || self == .staticDownRed
+        switch self {
+        case .leakRed, .ipDriftRed, .guardDegradedRed, .staticDownRed:
+            return true
+        case .quotaAmber, .none:
+            return false
+        }
+    }
+
+    static func resolve(
+        hasActiveLeak: Bool,
+        hasPersistentAutoHealFailure: Bool = false,
+        isExitIPDrifted: Bool = false,
+        isGuardDegraded: Bool = false,
+        isStaticIPUnhealthy: Bool = false,
+        hasAmberWarning: Bool = false
+    ) -> HandleAlertMode {
+        if hasActiveLeak || hasPersistentAutoHealFailure {
+            return .leakRed
+        }
+        if isExitIPDrifted {
+            return .ipDriftRed
+        }
+        if isGuardDegraded {
+            return .guardDegradedRed
+        }
+        if isStaticIPUnhealthy {
+            return .staticDownRed
+        }
+        if hasAmberWarning {
+            return .quotaAmber
+        }
+        return .none
     }
 }
 
@@ -24,7 +57,7 @@ struct MicroPillBadgeView: View {
 
     private var dotColor: Color {
         switch state.alertMode {
-        case .leakRed, .staticDownRed: return .red
+        case .leakRed, .ipDriftRed, .guardDegradedRed, .staticDownRed: return .red
         case .quotaAmber: return .orange
         case .none: return .green
         }
@@ -43,6 +76,24 @@ struct MicroPillBadgeView: View {
                 Text(state.isChinese ? "走偏" : "Leak")
                     .font(.system(size: 11.5, weight: .bold))
                     .foregroundStyle(.red)
+            } else if state.alertMode == .ipDriftRed {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.red)
+                Text(state.isChinese ? "IP漂移" : "IP Drift")
+                    .font(.system(size: state.isChinese ? 10.5 : 10, weight: .bold))
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            } else if state.alertMode == .guardDegradedRed {
+                Image(systemName: "shield.slash.fill")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.red)
+                Text(state.isChinese ? "防护断" : "Guard Off")
+                    .font(.system(size: state.isChinese ? 10.5 : 9.5, weight: .bold))
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             } else if state.alertMode == .staticDownRed {
                 Image(systemName: "wifi.exclamationmark")
                     .font(.system(size: 10.5, weight: .bold))

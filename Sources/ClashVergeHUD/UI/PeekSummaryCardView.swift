@@ -28,8 +28,8 @@ struct PeekSummaryCardView: View {
     }
 
     private var statusDotColor: Color {
+        if store.currentHandleAlertMode.isCritical { return alertRed }
         if !store.isConnected { return .secondary }
-        if store.activeLeakItem != nil || (store.settings.enableDedicatedLane && store.isStaticIPUnhealthy) { return alertRed }
         if isQuotaWarning { return alertOrange }
         return directColor
     }
@@ -181,22 +181,24 @@ struct PeekSummaryCardView: View {
 
             HStack(spacing: 5) {
                 if !store.isConnected {
-                    Image(systemName: "bolt.slash.fill")
+                    Image(systemName: store.isGuardDegraded ? "shield.slash.fill" : "bolt.slash.fill")
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                    Text(L10n.t("Clash core disconnected", "未连接到 Clash 内核"))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(store.isGuardDegraded ? alertRed : .secondary)
+                    Text(store.isGuardDegraded
+                         ? L10n.t("Guard offline · Clash disconnected", "防护已断 · 未连上 Clash 内核")
+                         : L10n.t("Clash core disconnected", "未连接到 Clash 内核"))
+                        .font(.system(size: 10.5, weight: store.isGuardDegraded ? .semibold : .medium))
+                        .foregroundStyle(store.isGuardDegraded ? alertRed : .secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Button(L10n.t("Launch", "启动 Clash")) {
                         store.launchClashVergeApp()
                     }
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(proxyColor)
+                    .foregroundStyle(store.isGuardDegraded ? .white : proxyColor)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(proxyColor.opacity(0.12))
+                    .background(store.isGuardDegraded ? alertRed : proxyColor.opacity(0.12))
                     .clipShape(Capsule())
                     .buttonStyle(.plain)
                 } else if let leak = store.activeLeakItem {
@@ -205,6 +207,49 @@ struct PeekSummaryCardView: View {
                         .foregroundStyle(alertRed)
                     Text(L10n.t("\(leak.appName) leaked · Tap to fix", "\(leak.appName) 走偏 · 点击处理"))
                         .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(alertRed)
+                        .lineLimit(1)
+                    Spacer()
+                    expandHintLabel
+                } else if let failedLabel = store.persistentAutoHealFailureLabel {
+                    Image(systemName: "exclamationmark.shield.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(alertRed)
+                    Text(L10n.t("Auto-heal failed: \(failedLabel)", "拉回失败：\(failedLabel)"))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(alertRed)
+                        .lineLimit(1)
+                    Spacer()
+                    expandHintLabel
+                } else if store.settings.enableDedicatedLane && store.settings.enableExitIPDriftCheck && store.isExitIPDrifted {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(alertRed)
+                    Text(L10n.t(
+                        "Exit IP drifted: \(store.detectedDedicatedExitIP ?? "?")",
+                        "出口 IP 漂移：\(store.detectedDedicatedExitIP ?? "?")"
+                    ))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(alertRed)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button(store.isProbingExitIP ? "…" : L10n.t("Recheck", "重测")) {
+                        store.recheckExitIPNow()
+                    }
+                    .disabled(store.isProbingExitIP)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(alertRed)
+                    .clipShape(Capsule())
+                    .buttonStyle(.plain)
+                } else if store.isGuardDegraded {
+                    Image(systemName: "shield.slash.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(alertRed)
+                    Text(L10n.t("Guard degraded · Mount required", "防护已断 · 规则集未就绪"))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(alertRed)
                         .lineLimit(1)
                     Spacer()
