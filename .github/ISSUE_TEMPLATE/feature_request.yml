@@ -3,6 +3,16 @@ description: Propose a new capability or UX improvement for ClashVergeHUD
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Target Platform
+      options:
+        - Both (macOS & Windows)
+        - macOS
+        - Windows
+    validations:
+      required: true
   - type: textarea
     id: problem
     attributes:
@@ -14,7 +24,7 @@ body:
     id: proposal
     attributes:
       label: Proposed behavior
-      description: How should ClashVergeHUD look or behave? Keep macOS HUD minimalism in mind.
+      description: How should ClashVergeHUD look or behave? Keep cross-platform HUD minimalism in mind.
     validations:
       required: true
   - type: textarea

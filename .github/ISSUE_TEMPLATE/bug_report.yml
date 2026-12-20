@@ -24,11 +24,20 @@ body:
         3. Observe ...
     validations:
       required: true
-  - type: input
-    id: macos
+  - type: dropdown
+    id: platform
     attributes:
-      label: macOS Version & Architecture
-      placeholder: e.g. macOS 15.4 (Apple Silicon M3) / macOS 26.0
+      label: Platform
+      options:
+        - macOS
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: os_version
+    attributes:
+      label: OS Version & Architecture
+      placeholder: e.g. macOS 15.4 (Apple Silicon M3) / Windows 11 24H2 (x64)
     validations:
       required: true
   - type: input
