@@ -719,6 +719,26 @@ struct AlertGuardEngine: Sendable {
         return leakingConnectionIDs.subtracting(scheduledAutoPullbackConnectionIDs).sorted()
     }
 
+    /// Selects active Dedicated-lane connection IDs to terminate (Fail-Closed)
+    /// while the dedicated exit IP is verified to have drifted from the expected IP.
+    /// Exempts HUD self-probe requests so recovery checks can still complete.
+    static func selectDriftKillConnectionIDs(
+        samples: [ProxyConnectionSample],
+        driftKillActive: Bool,
+        probeHosts: Set<String> = ExitIPDriftChecker.probeHostnames
+    ) -> [String] {
+        guard driftKillActive, !samples.isEmpty else { return [] }
+        return samples.compactMap { sample in
+            guard sample.lane == .dedicated, !sample.isRejected else { return nil }
+            let host = sample.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let proc = sample.rawProcess.lowercased()
+            let procPath = sample.processPath.lowercased()
+            let isHUDProbe = probeHosts.contains(host)
+                && (proc.isEmpty || proc.contains("clashvergehud") || procPath.contains("clashvergehud.app"))
+            return isHUDProbe ? nil : sample.id
+        }.sorted()
+    }
+
     /// Strict exact/subdomain match used before silently auto-writing a permanent Dedicated-lane domain rule.
     static func isStrictHighRiskDomain(
         host: String,

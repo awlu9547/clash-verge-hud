@@ -1413,6 +1413,23 @@ final class ClashVergeHUDTests: XCTestCase {
             strictKillEnabled: false
         ).isEmpty)
 
+        // 3b) Exit-IP drift fail-closed kill selection (exempts HUD self-probe only)
+        let driftSamples: [ProxyConnectionSample] = [
+            ProxyConnectionSample(id: "d1", baseAppName: "Gemini", host: "www.googleapis.com", processPath: "/Applications/Gemini.app/Contents/MacOS/Gemini", rawProcess: "Gemini", lane: .dedicated, isRejected: false, exitNode: "Gemini-Static-JP", totalBytes: 100),
+            ProxyConnectionSample(id: "d2", baseAppName: "ClashVergeHUD", host: "api.ipify.org", processPath: "/Applications/ClashVergeHUD.app/Contents/MacOS/ClashVergeHUD", rawProcess: "ClashVergeHUD", lane: .dedicated, isRejected: false, exitNode: "Gemini-Static-JP", totalBytes: 50),
+            ProxyConnectionSample(id: "d3", baseAppName: "Unknown", host: "ifconfig.me", processPath: "", rawProcess: "", lane: .dedicated, isRejected: false, exitNode: "Gemini-Static-JP", totalBytes: 50),
+            ProxyConnectionSample(id: "d4", baseAppName: "Google Chrome", host: "api.ipify.org", processPath: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", rawProcess: "Google Chrome", lane: .dedicated, isRejected: false, exitNode: "Gemini-Static-JP", totalBytes: 50),
+            ProxyConnectionSample(id: "d5", baseAppName: "Gemini", host: "www.googleapis.com", processPath: "/Applications/Gemini.app/Contents/MacOS/Gemini", rawProcess: "Gemini", lane: .dedicated, isRejected: true, exitNode: "REJECT", totalBytes: 0),
+            ProxyConnectionSample(id: "d6", baseAppName: "Safari", host: "example.com", processPath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari", rawProcess: "Safari", lane: .proxy, isRejected: false, exitNode: "JP-01", totalBytes: 100)
+        ]
+        XCTAssertEqual(
+            AlertGuardEngine.selectDriftKillConnectionIDs(samples: driftSamples, driftKillActive: true),
+            ["d1", "d4"]
+        )
+        XCTAssertTrue(
+            AlertGuardEngine.selectDriftKillConnectionIDs(samples: driftSamples, driftKillActive: false).isEmpty
+        )
+
         // 4) Exit IP drift checker parsing, IPv4/IPv6 validation, and drift verdict
         XCTAssertEqual(
             ExitIPDriftChecker.parseProxyEndpoint("http://127.0.0.1:17897"),

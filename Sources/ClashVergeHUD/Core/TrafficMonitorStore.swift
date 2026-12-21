@@ -2375,20 +2375,27 @@ final class TrafficMonitorStore: ObservableObject {
                     self.detectedDedicatedExitIP = actual
                     self.lastExitIPProbeDate = Date()
                     self.exitIPProbeError = nil
-                    if !self.isExitIPDrifted { self.isExitIPDrifted = true }
+                    let newlyDrifted = !self.isExitIPDrifted
+                    if newlyDrifted { self.isExitIPDrifted = true }
                     let alertKey = "\(expected)->\(actual)"
                     let nowDate = Date()
                     if force || alertKey != self.lastExitIPDriftAlertKey || nowDate.timeIntervalSince(self.lastExitIPDriftAlertDate) >= 1800 {
                         self.lastExitIPDriftAlertKey = alertKey
                         self.lastExitIPDriftAlertDate = nowDate
+                        let killNote = self.settings.strictKillUnresolvedLeaks
+                            ? L10n.t(" Dedicated connections are now being dropped until recovered.", " 已开启自动断流，恢复前会持续切断专属出口连接。")
+                            : ""
                         self.onAlertTriggered?(
                             L10n.t("\(laneTitle) Exit IP Drifted!", "\(laneTitle)出口 IP 发生漂移！"),
                             L10n.t(
-                                "Expected \(expected), detected \(actual). Check your dedicated proxy before using sensitive accounts.",
-                                "期望出口 \(expected)，实测出口 \(actual)，请立即核查专属代理出口后再操作敏感账号。"
+                                "Expected \(expected), detected \(actual). Check your dedicated proxy before using sensitive accounts.\(killNote)",
+                                "期望出口 \(expected)，实测出口 \(actual)，请立即核查专属代理出口后再操作敏感账号。\(killNote)"
                             ),
                             true
                         )
+                    }
+                    if self.settings.strictKillUnresolvedLeaks {
+                        self.pollOnce(forceUIRebuild: true)
                     }
                     if force {
                         self.feedbackToast = ActionFeedbackToast(
@@ -2848,15 +2855,28 @@ final class TrafficMonitorStore: ObservableObject {
             onAlertTriggered?(event.title, event.body, event.isCritical)
         }
 
-        // Pass 5: Fail-Closed strict kill for any unresolved leaking connections.
+        // Pass 5: Fail-Closed strict kill for unresolved leaking connections and verified exit-IP drift.
         let strictKillIDs = AlertGuardEngine.selectStrictKillConnectionIDs(
             leakingConnectionIDs: eval.leakingConnectionIDs,
             scheduledAutoPullbackConnectionIDs: scheduledAutoPullbackConnIDs,
             guardActive: guardActive,
             strictKillEnabled: settings.strictKillUnresolvedLeaks
         )
-        if !strictKillIDs.isEmpty {
-            strictKillLeakingConnections(strictKillIDs, at: now)
+        let driftKillActive = settings.enableDedicatedLane
+            && settings.enableExitIPDriftCheck
+            && settings.strictKillUnresolvedLeaks
+            && isExitIPDrifted
+        let driftKillIDs = AlertGuardEngine.selectDriftKillConnectionIDs(
+            samples: activeSamples,
+            driftKillActive: driftKillActive
+        )
+        let allKillIDs = Array(Set(strictKillIDs).union(driftKillIDs)).sorted()
+        if !allKillIDs.isEmpty {
+            strictKillLeakingConnections(
+                allKillIDs,
+                at: now,
+                isDriftKill: driftKillActive && !driftKillIDs.isEmpty && strictKillIDs.isEmpty
+            )
         }
 
         checkAndRolloverStaticIPCycleIfNeeded(at: now)
@@ -3099,7 +3119,7 @@ final class TrafficMonitorStore: ObservableObject {
         }
     }
 
-    private func strictKillLeakingConnections(_ ids: [String], at now: Date) {
+    private func strictKillLeakingConnections(_ ids: [String], at now: Date, isDriftKill: Bool = false) {
         let targets = ids.filter { !inFlightStrictKillIDs.contains($0) }
         guard !targets.isEmpty else { return }
         for id in targets {
@@ -3121,11 +3141,17 @@ final class TrafficMonitorStore: ObservableObject {
                 }
                 if killed > 0, now.timeIntervalSince(self.lastStrictKillToastDate) >= 10 {
                     self.lastStrictKillToastDate = now
-                    self.feedbackToast = ActionFeedbackToast(
-                        message: L10n.t(
+                    let msg = isDriftKill
+                        ? L10n.t(
+                            "Exit IP drifted: dropped \(killed) dedicated connection(s)",
+                            "出口 IP 漂移：已主动掐断 \(killed) 条专属连接"
+                        )
+                        : L10n.t(
                             "Fail-closed: dropped \(killed) unresolved leaking connection(s)",
                             "强硬止血：已主动掐断 \(killed) 条走偏连接"
-                        ),
+                        )
+                    self.feedbackToast = ActionFeedbackToast(
+                        message: msg,
                         isError: true,
                         showUndo: false
                     )

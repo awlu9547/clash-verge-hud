@@ -38,6 +38,10 @@ enum ExitIPDriftChecker {
         URL(string: "https://icanhazip.com")!
     ]
 
+    static let probeHostnames: Set<String> = Set(
+        defaultProbeEndpoints.compactMap { $0.host?.lowercased() }
+    )
+
     /// Parses user-configured proxy strings such as `http://127.0.0.1:17897`,
     /// `socks5://127.0.0.1:17897`, or bare `127.0.0.1:17897`.
     static func parseProxyEndpoint(_ raw: String) -> ParsedProxyEndpoint? {

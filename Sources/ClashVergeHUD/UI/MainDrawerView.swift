@@ -364,8 +364,8 @@ struct MainDrawerView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.primary)
                 Text(L10n.t(
-                    "Got \(store.detectedDedicatedExitIP ?? "?") (expected \(store.settings.expectedDedicatedExitIP))",
-                    "实测 \(store.detectedDedicatedExitIP ?? "?")（期望 \(store.settings.expectedDedicatedExitIP)）"
+                    "Got \(store.detectedDedicatedExitIP ?? "?") (expected \(store.settings.expectedDedicatedExitIP))\(store.settings.strictKillUnresolvedLeaks ? " · Auto-blocking" : "")",
+                    "实测 \(store.detectedDedicatedExitIP ?? "?")（期望 \(store.settings.expectedDedicatedExitIP)）\(store.settings.strictKillUnresolvedLeaks ? " · 已自动断流" : "")"
                 ))
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
