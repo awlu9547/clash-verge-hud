@@ -893,6 +893,25 @@ struct MainDrawerView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                    if lane == .dedicated {
+                        laneLatencyBadge(
+                            ms: store.staticIPLatencyMs,
+                            isUnreachable: store.isStaticIPUnhealthy,
+                            isProbing: store.isProbingStaticIPHealth,
+                            color: delayColor,
+                            helpText: L10n.t("Click to re-check dedicated exit latency", "点击立即重测专属出口延迟"),
+                            action: { store.recheckStaticIPHealthNow() }
+                        )
+                    } else if lane == .direct {
+                        laneLatencyBadge(
+                            ms: store.directLatencyMs,
+                            isUnreachable: store.isDirectUnreachable,
+                            isProbing: store.isProbingDirectLatency,
+                            color: directDelayColor,
+                            helpText: L10n.t("Click to re-check direct domestic latency", "点击立即重测国内直连延迟"),
+                            action: { store.probeDirectLatencyNow() }
+                        )
+                    }
                 }
 
                 Text("\(items.count)")
@@ -1419,10 +1438,48 @@ struct MainDrawerView: View {
         return delayColor(ms)
     }
 
+    @ViewBuilder
+    private func laneLatencyBadge(
+        ms: Int?,
+        isUnreachable: Bool,
+        isProbing: Bool,
+        color: (Int) -> Color,
+        helpText: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let labelText: String? = {
+            if isProbing && ms == nil && !isUnreachable { return "…" }
+            if isUnreachable { return L10n.t("timeout", "超时") }
+            if let ms, ms > 0 { return "\(ms)ms" }
+            return nil
+        }()
+        if let labelText {
+            Button(action: action) {
+                Text(labelText)
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(isUnreachable ? alertRed : (ms.map(color) ?? .secondary))
+                    .opacity(isProbing ? 0.65 : 1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(cardSurface)
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(helpText)
+        }
+    }
+
     private func delayColor(_ ms: Int) -> Color {
         if ms <= 0 { return alertRed }
         if ms < 220 { return directColor }
         if ms < 480 { return alertOrange }
+        return alertRed
+    }
+
+    private func directDelayColor(_ ms: Int) -> Color {
+        if ms <= 0 { return alertRed }
+        if ms < 80 { return directColor }
+        if ms < 200 { return alertOrange }
         return alertRed
     }
 

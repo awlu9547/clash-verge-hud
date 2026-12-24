@@ -334,6 +334,9 @@ final class TrafficMonitorStore: ObservableObject {
     @Published var isStaticIPUnhealthy: Bool = false
     @Published var staticIPLatencyMs: Int? = nil
     @Published var isProbingStaticIPHealth: Bool = false
+    @Published var directLatencyMs: Int? = nil
+    @Published var isDirectUnreachable: Bool = false
+    @Published var isProbingDirectLatency: Bool = false
     @Published var isExitIPDrifted: Bool = false
     @Published var detectedDedicatedExitIP: String? = nil
     @Published var lastExitIPProbeDate: Date? = nil
@@ -515,6 +518,8 @@ final class TrafficMonitorStore: ObservableObject {
     private var staticIPHealthProbeGen: Int = 0
     private var lastStaticIPHealthProbeDate: Date = .distantPast
     private var nextStaticIPHealthRetryDate: Date? = nil
+    private var directLatencyProbeGen: Int = 0
+    private var lastDirectLatencyProbeDate: Date = .distantPast
     private var suppressHealthProbeUntil: Date = .distantPast
     private var isPollingInFlight: Bool = false
     private var hasCheckedInitialMountStatus: Bool = false
@@ -624,6 +629,7 @@ final class TrafficMonitorStore: ObservableObject {
         self.cachedProxiesMap = DemoDataProvider.makeDemoProxiesMap()
         self.cachedMihomoRules = DemoDataProvider.makeDemoMihomoRules()
         self.staticIPLatencyMs = threeLane ? 62 : nil
+        self.directLatencyMs = 18
         self.rejectedCount = 14
         self.innerFilteredCount = 3
         self.managedOverrides = DemoDataProvider.makeManagedOverrides(threeLane: threeLane)
@@ -657,6 +663,7 @@ final class TrafficMonitorStore: ObservableObject {
         nextStaticIPHealthRetryDate = nil
         staticIPHealthTracker.clearFailureStreak()
         staticIPHealthProbeGen &+= 1
+        directLatencyProbeGen &+= 1
         exitIPProbeGen &+= 1
         loopbackServer.ensureListening()
         refreshMountStatusAsync()
@@ -1611,6 +1618,71 @@ final class TrafficMonitorStore: ObservableObject {
         if staticIPLatencyMs != nil { staticIPLatencyMs = nil }
     }
 
+    func probeDirectLatencyNow() {
+        if isDemoMode {
+            feedbackToast = ActionFeedbackToast(
+                message: L10n.t("Demo mode: simulated direct latency check.", "演示模式：已模拟直连测速（零网络请求）。"),
+                isError: false,
+                showUndo: false
+            )
+            return
+        }
+        guard isConnected else { return }
+        runDirectLatencyProbe(now: Date())
+    }
+
+    private func checkDirectLatencyIfNeeded(at now: Date) {
+        guard isConnected, now >= suppressHealthProbeUntil else { return }
+        let interval: TimeInterval = isDrawerVisible ? 60 : 180
+        guard now.timeIntervalSince(lastDirectLatencyProbeDate) >= interval else { return }
+        runDirectLatencyProbe(now: now)
+    }
+
+    private func runDirectLatencyProbe(now: Date) {
+        guard !isProbingDirectLatency, isConnected else { return }
+        isProbingDirectLatency = true
+        lastDirectLatencyProbeDate = now
+        let gen = directLatencyProbeGen
+        let client = mihomoClient
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let res = client.testProxyDelay(
+                nodeName: "DIRECT",
+                testURL: "http://connect.rom.miui.com/generate_204",
+                timeoutMs: 3000
+            )
+            let isTransportError: Bool
+            let delay: Int?
+            switch res {
+            case .success(let ms) where ms > 0:
+                delay = ms
+                isTransportError = false
+            case .failure(.transport):
+                delay = nil
+                isTransportError = true
+            default:
+                delay = nil
+                isTransportError = false
+            }
+            Task { @MainActor in
+                guard let self else { return }
+                self.isProbingDirectLatency = false
+                guard self.directLatencyProbeGen == gen,
+                      self.isConnected,
+                      !isTransportError else {
+                    return
+                }
+                if let delay {
+                    if self.directLatencyMs != delay { self.directLatencyMs = delay }
+                    if self.isDirectUnreachable { self.isDirectUnreachable = false }
+                } else {
+                    if self.directLatencyMs != nil { self.directLatencyMs = nil }
+                    if !self.isDirectUnreachable { self.isDirectUnreachable = true }
+                }
+            }
+        }
+    }
+
     private func checkStaticIPHealthIfNeeded(at now: Date) {
         guard settings.enableDedicatedLane, settings.enableStaticIPHealthCheck, primaryDedicatedProxyName != nil else {
             if isStaticIPUnhealthy || staticIPLatencyMs != nil || staticIPHealthTracker.consecutiveFailures > 0 {
@@ -2560,6 +2632,9 @@ final class TrafficMonitorStore: ObservableObject {
                     self.hasCheckedInitialMountStatus = true
                     if self.isConnected || self.lastPollError == nil {
                         self.isConnected = false
+                        self.directLatencyProbeGen &+= 1
+                        if self.directLatencyMs != nil { self.directLatencyMs = nil }
+                        if self.isDirectUnreachable { self.isDirectUnreachable = false }
                         self.staticIPHealthTracker.clearFailureStreak()
                         self.nextStaticIPHealthRetryDate = nil
                         self.lastPollError = L10n.t(
@@ -2881,6 +2956,7 @@ final class TrafficMonitorStore: ObservableObject {
 
         checkAndRolloverStaticIPCycleIfNeeded(at: now)
         checkStaticIPHealthIfNeeded(at: now)
+        checkDirectLatencyIfNeeded(at: now)
         checkExitIPDriftIfNeeded(at: now)
         if let heal = recentAutoHeal, now.timeIntervalSince(heal.healedAt) > 1800 {
             recentAutoHeal = nil
